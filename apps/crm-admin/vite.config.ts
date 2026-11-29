@@ -9,7 +9,8 @@ import tailwindcss from "@tailwindcss/vite";
 import { CoreDeploymentLockSchema } from "@rental-os/core-contracts";
 import { requireCorePackagePin } from "@rental-os/core-contracts/install";
 import { platformAdminVite } from "@rental-os/platform-admin/vite";
-import { apiProxyTarget, loadViteEnvironment, publicEnvironmentDefinitions } from "../../config/environment.cjs";
+// runner加载公共TS构建出口；原CJS环境入口仍交Node读取，避免被当作ESM执行。
+const { apiProxyTarget, loadViteEnvironment, publicEnvironmentDefinitions } = createRequire(import.meta.url)("../../config/environment.cjs") as typeof import("../../config/environment.cjs");
 
 export default defineConfig(({ mode }) => {
   const env = loadViteEnvironment(mode, fileURLToPath(new URL(".", import.meta.url)), loadEnv,

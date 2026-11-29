@@ -7,11 +7,11 @@
   "description": "公共后台与独立 CRM Core 页面组成的单 Core 宿主",
   "scripts": {
     "predev": "npm run build -w @rental-os/platform-core-host",
-    "dev": "vite --host 127.0.0.1 --strictPort",
+    "dev": "vite --configLoader runner --host 127.0.0.1 --strictPort",
     "prebuild": "npm run build -w @rental-os/platform-core-host",
-    "build": "tsc -p tsconfig.json && vite build",
-    "build:collaboration": "tsc -p tsconfig.json && vite build --mode rental-collaboration",
-    "dev:collaboration": "vite --mode rental-collaboration --host 127.0.0.1 --strictPort",
+    "build": "tsc -p tsconfig.json && vite build --configLoader runner",
+    "build:collaboration": "tsc -p tsconfig.json && vite build --configLoader runner --mode rental-collaboration",
+    "dev:collaboration": "vite --configLoader runner --mode rental-collaboration --host 127.0.0.1 --strictPort",
     "prelint": "npm run build -w @rental-os/platform-core-host",
     "lint": "tsc -p tsconfig.json"
   },
