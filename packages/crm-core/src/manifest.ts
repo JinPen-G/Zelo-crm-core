@@ -6,7 +6,8 @@ import { CRM_TIMELINE_PERMISSIONS } from "./timeline-contracts";
 export const CRM_MIGRATIONS = [
   { id: "crm.initial", file: "migrations/001-crm.sql", sha256: "907309f837281f087c72f25675ddd129054b66f85edf69b2fd69cf07646f7a28" },
   { id: "crm.v2-customers", file: "migrations/002-customers.sql", sha256: "99e42256b7e0b0bc54afd070006bff29aa57416d695434035768fb9c4d67b68f" },
-  { id: "crm.v3-service-followup", file: "migrations/003-service-followup.sql", sha256: "f80d73d0d60a5d6c107f5959cfd021ace6c9bcbe6ea64f415c9ae510e3f8dff1" }
+  { id: "crm.v3-service-followup", file: "migrations/003-service-followup.sql", sha256: "f80d73d0d60a5d6c107f5959cfd021ace6c9bcbe6ea64f415c9ae510e3f8dff1" },
+  { id: "crm.v4-platform-member-ids", file: "migrations/004-platform-member-ids.sql", sha256: "78b017c56c72716cec65af7b9f75df35f2a902c5776d3d2dcb7d78339ac2b99d" }
 ];
 const modules = ["contracts", "contract-values", "ports", "service", "server", "manifest", "http", "nest", "openapi", "mysql", "platform-host", "package", "metadata",
   "customer-contracts", "customer-ports", "customer-service", "customer-http", "customer-platform", "customer-mysql",

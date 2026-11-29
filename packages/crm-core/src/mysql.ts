@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { empty, join, sqltag as sql } from "@prisma/client/runtime/library";
 import type { CorePhysicalDataObservation, CoreRemovalAssessment } from "@rental-os/core-contracts";
 import type { CoreHostSqlClient, CoreHostSqlTransaction } from "@rental-os/core-host/mysql";
-import { CRM_DATA_VERSION, CrmError, CrmIdSchema, CrmPipelineSchema, CrmRevisionSchema, CrmSettingsSchema,
+import { CRM_DATA_VERSION, CrmError, CrmIdSchema, CrmMemberIdSchema, CrmPipelineSchema, CrmRevisionSchema, CrmSettingsSchema,
   type CrmPipeline, type CrmSettings } from "./contracts";
 import type { CrmAccess, CrmExecution, CrmExecutionRequest, CrmRepository, CrmStoredReceipt } from "./ports";
 import { readCrmCurrentPhysicalData } from "./data-plan";
@@ -97,13 +97,13 @@ export class MysqlCrmRepository implements CrmRepository {
     if (rows.length !== 1) throw new Error("CRM 原操作读取未返回唯一记录");
     const settings = CrmSettingsSchema.parse(jsonValue(rows[0].result));
     this.own(settings);
-    return { operationId, actorId: CrmIdSchema.parse(rows[0].actorId), fingerprint: rows[0].fingerprint, settings };
+    return { operationId, actorId: CrmMemberIdSchema.parse(rows[0].actorId), fingerprint: rows[0].fingerprint, settings };
   }
 
   async saveReceipt(receipt: CrmStoredReceipt): Promise<void> {
     const settings = CrmSettingsSchema.parse(receipt.settings);
     this.own(settings);
-    CrmIdSchema.parse(receipt.operationId); CrmIdSchema.parse(receipt.actorId);
+    CrmIdSchema.parse(receipt.operationId); CrmMemberIdSchema.parse(receipt.actorId);
     if (!/^[a-f0-9]{64}$(?![\s\S])/.test(receipt.fingerprint)) throw new Error("CRM 原操作指纹不符合合同");
     await this.tx.$executeRaw`INSERT INTO crm_setting_operations (tenant_id, operation_id, actor_id, fingerprint, result)
       VALUES (${this.tenantId}, ${receipt.operationId}, ${receipt.actorId}, ${receipt.fingerprint}, ${JSON.stringify(settings)})`;

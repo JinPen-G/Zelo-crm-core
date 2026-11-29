@@ -1,6 +1,6 @@
 /** 客户关系的最小合同。主体只定位身份；名称/标签/经营阶段属于本客户关系，不共享其他关系资料。 */
 import { z } from "zod";
-import { CrmIdSchema, CrmRevisionSchema } from "./contract-values";
+import { CrmIdSchema, CrmMemberIdSchema, CrmRevisionSchema } from "./contract-values";
 
 export const CrmPartyKindSchema = z.enum(["organization", "person"]);
 export const CrmCustomerNameSchema = z.string().trim().min(1).max(160);
@@ -14,13 +14,13 @@ export const CrmCustomerFieldsSchema = z.object({
 }).strict();
 export const CrmCustomerSchema = CrmCustomerFieldsSchema.extend({
   tenantId: CrmIdSchema, id: CrmIdSchema, partyId: CrmIdSchema, kind: CrmPartyKindSchema,
-  ownerId: CrmIdSchema, archived: z.boolean(), revision: CrmRevisionSchema,
-  createdBy: CrmIdSchema, updatedBy: CrmIdSchema, createdAt: z.string().datetime(), updatedAt: z.string().datetime()
+  ownerId: CrmMemberIdSchema, archived: z.boolean(), revision: CrmRevisionSchema,
+  createdBy: CrmMemberIdSchema, updatedBy: CrmMemberIdSchema, createdAt: z.string().datetime(), updatedAt: z.string().datetime()
 }).strict();
 export type CrmCustomer = z.infer<typeof CrmCustomerSchema>;
 export const CrmPartySchema = z.object({ tenantId: CrmIdSchema, id: CrmIdSchema,
   kind: CrmPartyKindSchema, name: CrmCustomerNameSchema, revision: CrmRevisionSchema,
-  createdBy: CrmIdSchema, updatedBy: CrmIdSchema, createdAt: z.string().datetime(), updatedAt: z.string().datetime() }).strict();
+  createdBy: CrmMemberIdSchema, updatedBy: CrmMemberIdSchema, createdAt: z.string().datetime(), updatedAt: z.string().datetime() }).strict();
 export type CrmParty = z.infer<typeof CrmPartySchema>;
 // 创建负责人由当前有效CRM成员身份产生；不能通过客户端ownerId/tenantId绕过分派资格。
 export const CreateCrmCustomerSchema = CrmCustomerFieldsSchema.extend({ operationId: CrmIdSchema, kind: CrmPartyKindSchema }).strict();

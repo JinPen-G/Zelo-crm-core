@@ -13,12 +13,15 @@ import { platformAdminVite } from "@rental-os/platform-admin/vite";
 const { apiProxyTarget, loadViteEnvironment, publicEnvironmentDefinitions } = createRequire(import.meta.url)("../../config/environment.cjs") as typeof import("../../config/environment.cjs");
 
 export default defineConfig(({ mode }) => {
-  const env = loadViteEnvironment(mode, fileURLToPath(new URL(".", import.meta.url)), loadEnv,
-    { offline: mode === "ai-offline" || mode === "rental-collaboration" });
+  const collaboration = mode === "rental-collaboration";
+  // 组合模式不读取环境文件，但必须使用显式进程目标；不能因offline空配置回落到另一台本地宿主。
+  const env = collaboration ? process.env : loadViteEnvironment(mode, fileURLToPath(new URL(".", import.meta.url)), loadEnv,
+    { offline: mode === "ai-offline" });
+  if (collaboration && !env.API_PROXY_TARGET?.trim()) throw new Error("双Core开发/构建须显式提供 API_PROXY_TARGET，禁止回落到默认API端口");
   const lockFile = process.env.CORE_DEPLOYMENT_LOCK?.trim();
   if (!lockFile) throw new Error("CRM 后台构建须提供 CORE_DEPLOYMENT_LOCK，与 CRM API 使用同一固定标准包和部署锁");
   const lock = CoreDeploymentLockSchema.parse(JSON.parse(readFileSync(lockFile, "utf8")));
-  const collaboration = mode === "rental-collaboration", crm = lock.cores.find(pin => pin.manifest.id === "crm");
+  const crm = lock.cores.find(pin => pin.manifest.id === "crm");
   if (!crm || crm.manifest.scope.kind !== "tenant" || lock.dataCapabilities?.length
     || collaboration && (lock.cores.length !== 2 || !lock.cores.some(pin => pin.manifest.id === "rental"))
     || !collaboration && lock.cores.length !== 1)
@@ -47,10 +50,10 @@ export default defineConfig(({ mode }) => {
     css: { postcss: { plugins: platform.postcss } },
     resolve: { alias: platform.alias, extensions: platform.extensions },
     // 固定workspace的合同产物为CJS；开发服务器须显式预构建浏览器实际使用的出口。
-    optimizeDeps: { include: [
+    optimizeDeps: { force: true, include: [
       "@rental-os/core-contracts", "@rental-os/core-contracts/automation", "@rental-os/core-contracts/automation/http",
       "@rental-os/core-contracts/business-components", "@rental-os/core-contracts/business-components-http",
-      "@rental-os/core-contracts/collaboration/http", "@rental-os/core-contracts/github-discovery",
+      "@rental-os/core-contracts/collaboration", "@rental-os/core-contracts/collaboration/http", "@rental-os/core-contracts/github-discovery",
       "@rental-os/platform-core-host/core-package-ports",
       "@rental-os/platform-core-host/core-package-selection/protocol", "@rental-os/platform-core-host/core-package-preparation/protocol",
       "@rental-os/platform-core-host/core-package-source-protocol",
