@@ -10,7 +10,24 @@
 - [lifecycle.ts](src/lifecycle.ts)持有唯一数据库生命周期：停止接收新请求，等权限初始化、Guard 和完整处理器结束，HTTP 关闭后断库。客户端放弃响应不取消已派发的业务操作。
 - [CRM Core](../../packages/crm-core/README.md)提供业务实现，[CRM 管理端](../crm-admin/README.md)提供独立 Web 装配。
 
-当前宿主提供首次绑定、配置及原操作核对的装配。客户、线索、商机、自动化和 Agent 随对应 Core 切片实现；本入口尚未装配模型或后台执行器。租户 CRM 的公共 AI 范围和持久化参加者仍需接入，不可借用 Rental workspace 或另建模型网关。
+默认宿主提供首次绑定、配置、本人客户、原服务记录/跟进查询及原操作核对。新服务记录和跟进必须由下述正式协作参加者提交；缺少来源参加者保持不可用。线索、商机和 Agent 不属于本次最小接线。
+
+## 可选 Rental 服务协作
+
+[rental-collaboration.ts](src/rental-collaboration.ts)消费两个独立包的正式出口，沿 Rental 唯一 Auth/Guard/Client 和绑定事务实例装配 CRM、公共自动化与协作。默认单 CRM 不导入 Rental；显式安装同源 `@rental-os/rental-api`、`@rental-os/rental-core` 后使用：
+
+```powershell
+npm run build:collaboration -w @rental-os/crm-api
+npm run start:collaboration -w @rental-os/crm-api
+```
+
+启动沿 Rental 的 `DATABASE_URL`、`AUTH_TOKEN_SECRET`、`RENTAL_DEPLOYMENT_LOCK`、`RENTAL_AI_MODE=disabled` 正式进程配置，不读 `.env`、不迁移或默认授予成员。部署锁必须是同一次公共底座＋Rental＋CRM完整包与原迁移准备的组合。CRM采用自己的三份前进 SQL，公共协作第18迁移须已正式登记并经原物理观察；类型检查不能替代该前置。
+
+先给操作者当前双方 Core 成员资格、客户主关联及原动作/字段权限，再沿原绑定入口初始化 CRM。后台明确建立原 Rental 订单与已有 CRM Customer 的关系；无关联/多关联进入待人工。通过原自动化页保存并发布 `ruleDefinitions()` 给出的两条规则，委托为发布人。普通 `order.settle` 的同事务原成功收据触发 `order.settled`，随后原 Activity 与 Task 分别提交。默认 worker 关闭，沿受权 `/api/platform/automation/advance` 有界推进，不在启动时自动发布规则。
+
+目标暂不可用时，原事件和执行先留下同一协作定位；实际业务事务仍核当前双方权限。后继失败只接续后继原步骤；已派发只查询原键/收据。修正关系不改已采用版本，停用 Core 保留当前仍获权原结果读取，撤回成员或对象权后拒绝读取。删除预检保留协作引用，不把缺表或观察失败判作没有历史依赖。
+
+当前公开接线仍为开发候选；真实双Core、页面、撤权/停用与unknown验收须列明三个仓库完整固定SHA。无模型调用、外发、发布或生产迁移证据。
 
 ## 固定材料与准备
 
@@ -23,7 +40,7 @@ npm run build -w @rental-os/crm-api
 node apps/crm-api/dist/prepare-deployment.js '<固定底座发行JSON>' '<完整CRM包目录>' '<新部署目录>'
 ```
 
-[prepare-deployment.ts](src/prepare-deployment.ts)只在新的目标目录生成固定部署锁和公共＋CRM Prisma 迁移组合，不执行安装、迁移或数据库连接。生成目录是部署材料，尚未代表数据库已就绪。部署者须另行执行原受控迁移流程，并核定公共表、CRM 三表和迁移账。
+[prepare-deployment.ts](src/prepare-deployment.ts)只在新的目标目录生成固定部署锁和公共＋CRM Prisma 迁移组合，不执行安装、迁移或数据库连接。生成目录是部署材料，尚未代表数据库已就绪。部署者须另行执行原受控迁移流程，并核定公共表、CRM 自有表和三份迁移原账。
 
 ## 启动与开通
 

@@ -45,7 +45,7 @@ export function CrmCustomersPage() {
       columns={[
         { title: text("客户", "Customer"), key: "name", render: (_, row) => <DataTableText primary={row.name} secondary={row.region || undefined} /> },
         { title: text("类型", "Type"), dataIndex: "kind", render: value => value === "person" ? text("个人", "Person") : text("企业", "Organization") },
-        { title: text("经营阶段", "Lifecycle"), dataIndex: "lifecycle", render: (value: CrmCustomer["lifecycle"]) => text(...lifecycleNames[value]) },
+        { title: text("经营阶段", "Lifecycle"), dataIndex: "lifecycle", render: (value: CrmCustomer["lifecycle"]) => text(lifecycleNames[value][0], lifecycleNames[value][1]) },
         { title: text("行业", "Industry"), dataIndex: "industry" },
         { title: text("标签", "Tags"), dataIndex: "tags", render: (value: string[]) => value.join("、") },
         { title: text("操作", "Actions"), key: "actions", render: (_, row) => <Button onClick={() => navigate(row.id)}>{text("查看", "View")}</Button> }
@@ -70,13 +70,13 @@ function rejected(error: unknown) {
 export function CrmCustomerEditorPage() {
   const host = useCorePageHost(), { tenant, user } = useAdminSession(), text = useText();
   if (!tenant?.tenantId || !user?.id) return <CorePage><Alert type="error" title={text("当前身份不可用", "Current identity is unavailable")} /></CorePage>;
-  return <CustomerEditor key={JSON.stringify([host.lifetimeKey, host.params.customerId, tenant.tenantId, user.id])}
-    customerId={host.params.customerId} tenantId={tenant.tenantId} userId={user.id} />;
+  return <CustomerEditor key={JSON.stringify([host.lifetimeKey, host.params?.customerId, tenant.tenantId, user.id])}
+    customerId={host.params?.customerId} tenantId={tenant.tenantId} userId={user.id} />;
 }
 
 function CustomerEditor({ customerId, tenantId, userId }: { customerId?: string; tenantId: string; userId: string }) {
   const { request, queryKey } = useCoreRequest(), host = useCorePageHost(), client = useQueryClient(), text = useText(), navigate = useNavigation();
-  const [form] = Form.useForm<Values>(), active = useRef(false), revision = useRef<number>();
+  const [form] = Form.useForm<Values>(), active = useRef(false), revision = useRef<number | undefined>(undefined);
   const journalKey = JSON.stringify(["core-operation", tenantId, userId, CRM_CORE_ID, "customer", customerId ?? "create"]);
   const [journal, setJournal] = useState(() => readSettingsReference(storage(), journalKey, parseReference));
   const [reconciling, setReconciling] = useState(false), [receipt, setReceipt] = useState<CrmCustomerReceipt>();
@@ -141,6 +141,9 @@ function CustomerEditor({ customerId, tenantId, userId }: { customerId?: string;
     finally { if (active.current) setReconciling(false); }
   };
   const actions: CoreAdminPageAction<Values>[] = [{ id: "back", kind: "navigate", label: text("客户列表", "Customer list"), to: page("customers") }];
+  if (customerId) actions.push({ id: "timeline", kind: "navigate", label: text("服务记录与跟进", "Services and follow-ups"),
+    permissions: [{ resource: "customer", action: "read" }, { resource: "activity", action: "read" }, { resource: "task", action: "read" }],
+    to: page("customer-timeline", customerId) });
   if (journal.pending) actions.push({ id: "reconcile", kind: "command", intent: "review", emphasis: "primary", label: text("核对原操作", "Read original operation"), execute: reconcile, disabled: reconciling });
   else if (receipt && !customerId) actions.push({ id: "created", kind: "open", label: text("查看已创建客户", "View created customer"), emphasis: "primary", open: () => navigate(receipt.customerId) });
   else if (canSave) actions.push({ id: "save", kind: "save", emphasis: "primary", label: text("保存客户", "Save customer"), form, onSave: editor.submit, disabled: blocked || editor.busy });
@@ -162,7 +165,7 @@ function CustomerEditor({ customerId, tenantId, userId }: { customerId?: string;
           <Form.Item name="name" label={text("客户名称", "Customer name")} rules={[{ required: true, whitespace: true, max: 160 }]}><Input maxLength={160} disabled={blocked || editor.busy} /></Form.Item>
           <Form.Item name="sourceId" label={text("来源", "Source")} rules={[{ required: true }]}><Select disabled={blocked || editor.busy} options={sources.map(source => ({ value: source.id, label: source.name }))} /></Form.Item>
           <Form.Item name="lifecycle" label={text("经营阶段", "Lifecycle")} rules={[{ required: true }]}><Select disabled={blocked || editor.busy}
-            options={Object.entries(lifecycleNames).map(([value, labels]) => ({ value, label: text(...labels) }))} /></Form.Item>
+            options={Object.entries(lifecycleNames).map(([value, labels]) => ({ value, label: text(labels[0], labels[1]) }))} /></Form.Item>
           <Form.Item name="region" label={text("地区", "Region")}><Input maxLength={120} disabled={blocked || editor.busy} /></Form.Item>
           <Form.Item name="industry" label={text("行业", "Industry")}><Input maxLength={120} disabled={blocked || editor.busy} /></Form.Item>
           <Form.Item name="tagsText" label={text("标签", "Tags")} extra={text("使用逗号分隔，最多 20 个", "Separate with commas; up to 20 tags")}><Input maxLength={820} disabled={blocked || editor.busy} /></Form.Item>

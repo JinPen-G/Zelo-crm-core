@@ -16,6 +16,17 @@ import { CrmSettingsService } from "./service";
 import { CrmCustomerService } from "./customer-service";
 import { createCrmCustomerAuthority } from "./customer-platform";
 import { createMysqlCrmCustomerExecution } from "./customer-mysql";
+import { createCrmTimelineAuthority } from "./timeline-platform";
+import { createMysqlCrmTimelineExecution } from "./timeline-mysql";
+import { CrmTimelineService } from "./timeline-service";
+import type { AutomationIdentityReader } from "@rental-os/platform-server/automation";
+import type { CoreServerContribution } from "@rental-os/core-contracts";
+import type { CollaborationObjectParticipant } from "@rental-os/core-contracts/collaboration";
+
+export interface CrmPlatformHost<Tx extends PlatformCoreTransaction> {
+  service: CrmSettingsService; customers: CrmCustomerService; timeline: CrmTimelineService<Tx>;
+  collaborationObjects: CollaborationObjectParticipant<Tx>; principals: PlatformPrincipalAuthority<Tx>; server: CoreServerContribution;
+}
 
 function sameBinding(left: CoreBinding | undefined, right: CoreBinding | undefined): boolean {
   return left === undefined ? right === undefined : right !== undefined && left.coreId === right.coreId
@@ -25,7 +36,7 @@ function sameBinding(left: CoreBinding | undefined, right: CoreBinding | undefin
 
 export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input: {
   database: CoreHostSqlClient<Tx> & Pick<Tx, "$queryRaw">;
-  users: PlatformCoreUsers<Tx>;
+  users: PlatformCoreUsers<Tx> & AutomationIdentityReader<Tx>;
   audit: PlatformCoreBusinessAudit<Tx>;
   term: PlatformCoreTermPolicy<Tx>;
   deployment: CoreDeploymentAvailability;
@@ -33,7 +44,8 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
   resolveTransaction(transaction: CoreTransaction, scope: CoreScopeReference): Tx;
   /** 已持原主体/成员锁时复用当前事务观察部署，避免另申请根连接。 */
   deploymentForTransaction?: (transaction: Tx) => CoreDeploymentAvailability;
-}) {
+  timelineParticipants?: Parameters<typeof createCrmTimelineAuthority<Tx>>[0]["participants"];
+}): CrmPlatformHost<Tx> {
   const principals = new PlatformPrincipalAuthority<Tx>(input.users);
   const access = new PlatformCoreAccess<Tx>(input.term, input.deployment, input.deploymentForTransaction);
   const audit = (transaction: Tx, receipt: CrmStoredReceipt) => input.audit.recordCoreBusinessReceipt(transaction, {
@@ -113,7 +125,9 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
   }, { isolationLevel: "ReadCommitted" });
   const customers = new CrmCustomerService(createMysqlCrmCustomerExecution(input.database,
     createCrmCustomerAuthority({ principals, access, audit: input.audit })));
-  return { service: new CrmSettingsService(execution), customers, principals, server: createCrmServer({
+  const timelineAuthority = createCrmTimelineAuthority({ principals, users: input.users, access, audit: input.audit, participants: input.timelineParticipants });
+  const timeline = new CrmTimelineService(createMysqlCrmTimelineExecution(input.database, timelineAuthority.authority));
+  return { service: new CrmSettingsService(execution), customers, timeline, collaborationObjects: timelineAuthority.objects, principals, server: createCrmServer({
     resolveAuthorizedBinding, readConfiguration,
     initializationRepository(handle, scope) {
       const transaction = input.resolveTransaction(handle, scope);

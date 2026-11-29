@@ -1,6 +1,6 @@
 {
   "name": "@rental-os/crm-admin",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -10,6 +10,8 @@
     "dev": "vite --host 127.0.0.1 --strictPort",
     "prebuild": "npm run build -w @rental-os/platform-core-host",
     "build": "tsc -p tsconfig.json && vite build",
+    "build:collaboration": "tsc -p tsconfig.json && vite build --mode rental-collaboration",
+    "dev:collaboration": "vite --mode rental-collaboration --host 127.0.0.1 --strictPort",
     "prelint": "npm run build -w @rental-os/platform-core-host",
     "lint": "tsc -p tsconfig.json"
   },
@@ -17,7 +19,7 @@
     "@rental-os/platform-admin": "0.1.0",
     "@rental-os/platform-contracts": "0.1.0",
     "@rental-os/core-contracts": "0.1.0",
-    "@rental-os/crm-core": "0.1.0",
+    "@rental-os/crm-core": "0.1.2",
     "@tanstack/react-query": "5.101.4",
     "lucide-react": "^1.49.0",
     "motion": "14.6.0",

@@ -1,6 +1,8 @@
 # CRM 管理端宿主
 
-本应用只选择独立 CRM Core。登录、公共设置、侧栏、面包屑、主题、会话、HTTP 客户端和查询缓存由 `@rental-os/platform-admin` 提供，CRM 配置页从 `@rental-os/crm-core/admin` 装配。业务规则与授权仍由 CRM API 和公共身份服务裁定。
+本应用默认选择独立 CRM Core。登录、公共设置、侧栏、面包屑、主题、会话、HTTP 客户端和查询缓存由 `@rental-os/platform-admin` 提供，CRM 配置、客户、服务记录和跟进页从 `@rental-os/crm-core/admin` 装配。业务规则与授权仍由 CRM API 和公共身份服务裁定。
+
+显式 `build:collaboration` / `dev:collaboration` 选择 `rental-collaboration` 模式，核同一次 Rental＋CRM 完整包和部署锁，挂载原自动化页与跨Core关联/步骤页。此模式只读进程配置、不读取环境文件；API 指向[原双Core宿主](../crm-api/README.md#可选-rental-服务协作)。它不安装模型、不自动启用规则，也不把单CRM页面证据当作双Core业务通过。
 
 ## 装配入口
 

@@ -4,6 +4,7 @@ import { CoreHttpContributionSchema, type CoreHttpContribution } from "@rental-o
 import { CRM_CORE_ID, CRM_CORE_VERSION, CrmIdSchema, CrmConfigurationSchema, CrmReceiptLookupSchema,
   CrmSettingsReceiptSchema, UpdateCrmSettingsSchema } from "./contracts";
 import { CRM_CUSTOMER_HTTP } from "./customer-http";
+import { CRM_TIMELINE_HTTP } from "./timeline-http";
 export const CRM_HTTP_BASE = "cores/crm";
 export const CrmErrorBodySchema = z.object({ code: z.string(), message: z.string() }).strict();
 export const CRM_HTTP = {
@@ -13,7 +14,7 @@ export const CRM_HTTP = {
     summary: "按修订更新 CRM 配置", body: UpdateCrmSettingsSchema, response: CrmSettingsReceiptSchema },
   receipt: { method: "GET", path: "operations/:operationId", resource: "settings", permission: "manage", purpose: "original_receipt", startsNewBusiness: false,
     summary: "核对本人原配置操作", params: z.object({ operationId: CrmIdSchema }).strict(), response: CrmReceiptLookupSchema },
-  ...CRM_CUSTOMER_HTTP
+  ...CRM_CUSTOMER_HTTP, ...CRM_TIMELINE_HTTP
 } as const;
 export function createCrmHttpContribution(): CoreHttpContribution {
   return CoreHttpContributionSchema.parse({ coreId: CRM_CORE_ID, implementationVersion: CRM_CORE_VERSION,

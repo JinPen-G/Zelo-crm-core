@@ -12,6 +12,7 @@ import { CRM_CORE_ID, CRM_CORE_VERSION, CrmConfigurationSchema, CrmCurrencySchem
   CrmReceiptLookupSchema, CrmSettingsInputSchema, CrmSettingsReceiptSchema, CrmTimeZoneSchema,
   UpdateCrmSettingsSchema, initialCrmPipeline, type CrmSettingsInput } from "@rental-os/crm-core/contracts";
 import { crmCustomerPages } from "./customers";
+import { crmTimelinePages } from "./timeline";
 
 const manage = [{ resource: "settings", action: "manage" }];
 type Reference = { operationId: string };
@@ -232,6 +233,6 @@ export function createCrmAdmin(): CoreAdminContribution<ComponentType> {
   return { coreId: CRM_CORE_ID, implementationVersion: CRM_CORE_VERSION, pages: [
     { id: "settings", path: "/settings", title: { default: "CRM 设置", translations: { "en-US": "CRM settings" } },
       purpose: "configuration", menu: { order: 10 }, permissions: [], component: CrmSetupPage },
-    ...crmCustomerPages()
+    ...crmCustomerPages(), ...crmTimelinePages()
   ] };
 }

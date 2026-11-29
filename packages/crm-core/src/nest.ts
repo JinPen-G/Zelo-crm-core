@@ -7,13 +7,16 @@ import { CrmError } from "./contracts";
 import { CRM_HTTP, CRM_HTTP_BASE } from "./http";
 import { CrmSettingsService } from "./service";
 import { CrmCustomerService } from "./customer-service";
+import { CrmTimelineService } from "./timeline-service";
 export interface CrmPrincipalAccessor { current(): CorePrincipal }
-export interface CrmHttpApplication { service: CrmSettingsService; customers: CrmCustomerService; principals: CrmPrincipalAccessor }
+export interface CrmHttpApplication { service: CrmSettingsService; customers: CrmCustomerService;
+  timeline: Pick<CrmTimelineService<never>, "list" | "recordService" | "createFollowUp" | "receipt">; principals: CrmPrincipalAccessor }
 const principalToken = Symbol("crm.principal"), applicationToken = Symbol("crm.application");
 @Controller(CRM_HTTP_BASE)
 export class CrmController {
   constructor(@Inject(CrmSettingsService) private readonly service: CrmSettingsService,
     @Inject(CrmCustomerService) private readonly customers: CrmCustomerService,
+    @Inject(CrmTimelineService) private readonly timelineService: CrmHttpApplication["timeline"],
     @Inject(principalToken) private readonly principals: CrmPrincipalAccessor) {}
   @Get(CRM_HTTP.settings.path)
   settings() { return this.invoke(who => this.service.read(who)); }
@@ -50,13 +53,24 @@ export class CrmController {
       throw error;
     }
   }
+  @Post(CRM_HTTP.timeline.path) @HttpCode(200)
+  timeline(@Body() body: unknown) { return this.invoke(who => this.timelineService.list(who, body)); }
+  @Post(CRM_HTTP.recordService.path) @HttpCode(200)
+  recordService(@Body() body: unknown) { return this.invoke(who => this.timelineService.recordService(who, body)); }
+  @Post(CRM_HTTP.createFollowUp.path) @HttpCode(200)
+  followUp(@Body() body: unknown) { return this.invoke(who => this.timelineService.createFollowUp(who, body)); }
+  @Get(CRM_HTTP.timelineReceipt.path)
+  timelineReceipt(@Param() params: unknown) {
+    return this.invoke(who => this.timelineService.receipt(who, CRM_HTTP.timelineReceipt.params.parse(params).operationId));
+  }
 }
 @Module({})
 export class CrmHttpModule {
-  static register(service: CrmSettingsService, principals: CrmPrincipalAccessor, customers: CrmCustomerService): DynamicModule {
+  static register(service: CrmSettingsService, principals: CrmPrincipalAccessor, customers: CrmCustomerService,
+    timeline: CrmHttpApplication["timeline"]): DynamicModule {
     return { module: CrmHttpModule, controllers: [CrmController], providers: [
       { provide: CrmSettingsService, useValue: service }, { provide: principalToken, useValue: principals },
-      { provide: CrmCustomerService, useValue: customers }
+      { provide: CrmCustomerService, useValue: customers }, { provide: CrmTimelineService, useValue: timeline }
     ] };
   }
   static registerFactory(options: { imports?: ModuleMetadata["imports"] } & Pick<FactoryProvider<CrmHttpApplication>, "inject" | "useFactory">): DynamicModule {
@@ -64,6 +78,7 @@ export class CrmHttpModule {
       { provide: applicationToken, inject: options.inject ?? [], useFactory: options.useFactory },
       { provide: CrmSettingsService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.service },
       { provide: CrmCustomerService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.customers },
+      { provide: CrmTimelineService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.timeline },
       { provide: principalToken, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.principals }
     ] };
   }

@@ -8,7 +8,7 @@
 
 [source-dependencies.lock.json](source-dependencies.lock.json) 是该固定版本 CRM 与公共 SDK 的依赖闭包投影；保留原版本、resolved、integrity，并明确记录原锁缺失的29项嵌套/可选依赖。它不是可执行安装锁，不把底座workspace链接当作本仓已有包。公共 SDK 必须从固定 Zelo 来源经正式准备入口取得；在准备完成前不运行根 npm install/ci，不从同名外部包猜测依赖。
 
-本基线仅冻结原配置切片，尚未在独立仓验证构建、数据库或页面。旧宿主相对平台配置与测试构建器仍指向原组合，应通过固定公共 SDK 接续；没有复制底座、原测试运行器、依赖、构建产物或私有资料。包内原 settings.test.cjs 完整保留，已有断言不删减。跨Core接入的客户持久化、Activity和Task仍待后继实现。
+初始基线仅冻结原配置切片。后继候选在此来源之上补客户持久化、Activity/Task及跨Core窄适配，当前状态见[模块说明](packages/crm-core/README.md)；真实数据库及页面验收尚未完成。旧宿主相对平台配置与测试构建器仍须通过固定公共SDK接续；没有复制底座、原测试运行器、依赖、构建产物或私有资料。包内原 settings.test.cjs 完整保留，已有断言不删减。
 
 ## 原客户WIP检查点（未完成）
 

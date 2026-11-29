@@ -2,7 +2,7 @@
 
 `@rental-os/crm-core` 是独立、租户范围的销售 CRM。公共平台提供身份、成员授权、绑定事务、后台外壳及审计；CRM 拥有业务合同、配置、数据迁移和页面。公共平台不导入本包，宿主按所选组合显式装配。
 
-当前 `0.1.0` 提供首次设置与日常配置：业务时区、默认币种、初始来源、不可覆盖的初始销售流程、修订冲突检查及原操作收据。客户、线索、商机、活动、提醒、导入导出尚未交付。自动化获客、自动化客户维护和 **CRM Agent 均为必备交付范围**，目前仍待实现。它是开发中的首个功能切片，不能据此认定完整销售 CRM 或生产安装已经验收。
+当前 `0.1.2` 候选保留首次设置与日常配置，增加本人客户持久化，以及跨 Core 服务完成记录和本人跟进的最小闭包。它不代表完整销售 CRM：线索、商机、完整活动管理、提醒、导入导出、自动化获客、自动化客户维护和 **CRM Agent** 仍须各自后继交付。当前候选尚未完成真实双 Core 安装和页面验收。
 
 CRM Agent 的目标能力是接受业务目标，分析获权资料，拆解并执行计划，根据客户回复调整后续行动，持续完成潜客发现、资料补全、触达转化及客户跟进、复访和沉默唤醒。计划、工作记忆、等待与人工接管须可持久恢复；真实业务结果以原领域和渠道收据为准。范围内自动执行须有明确委托、额度与停止条件，超范围动作重新核定批准。
 
@@ -19,6 +19,8 @@ Agent 工具和销售策略由本 Core 提供，宿主通过公开出口组合�
 | `/platform-host` | 真实公共身份、Core 使用权、绑定和审计适配 |
 | `/nest` | 由宿主显式注册的 HTTP 模块 |
 | `/admin` | 配置页贡献，使用公共 React/UIArc 页面与表单 |
+| `/collaboration` | 显式来源参加者、CRM原动作/收据与同事务后继事件；不导入Rental |
+| `/timeline-contracts` | 服务记录、跟进、受权时间线及原收据的同源校验 |
 | `/package` | 生成并检查标准 Core 归档 |
 
 领域入口只消费 `core-contracts`、Zod 和 Node 标准库。SQL、Nest、公共身份及 React 依赖位于对应适配出口，不依赖 Rental、AI、行业 Prisma 模型或另一工作树的生成物。构建先准备所选正式公共包，`npm run build` 只编译本包，不触发公共包重建。
@@ -41,7 +43,19 @@ Agent 工具和销售策略由本 Core 提供，宿主通过公开出口组合�
 
 ## 数据与恢复
 
-[迁移](migrations/001-crm.sql)只创建 CRM 自有三表：`crm_pipeline_versions`、`crm_settings`、`crm_setting_operations`。主键、索引、关联与每条业务查询均含租户边界。迁移必须经过所选 Core 的原部署流程，不能追加到零 Core 平台迁移或应用启动逻辑。
+[原迁移](migrations/001-crm.sql)保留三个配置表及原摘要；[客户增量](migrations/002-customers.sql)和[服务跟进增量](migrations/003-service-followup.sql)分别增加客户主关联与原操作、Activity/Task及原操作表。主键、索引、关联与每条业务查询均含租户边界。迁移必须经过所选 Core 的原部署流程，不能追加到零 Core 平台迁移或应用启动逻辑。
+
+## 原服务完成与跟进
+
+[collaboration](src/collaboration.ts) 的 `createCrmServiceCollaboration` 接收来源Core正式清单、完成事件、当前对象投影和 `confirm` 原事实参加者；标准公共服务只持有引用。Rental场景使用其正式 `createRentalServiceCompletion`，完成终点是原 `order.settle` 成功收据。客户由用户明确选择，缺失或多关联保存待人工状态，绝不按名称或联系方式建客户。
+
+活动与跟进分别调用 [CrmTimelineService](src/timeline-service.ts)，在各自原事务内写业务、收据、审计及必要后继事件。`activity.recordService` 只接受原协作上下文中已确认的来源事实；`task.createFollowUp` 保留同一客户、Activity、映射版本和原动作键，接收者限当前本人且仍有CRM成员、客户主关联和 `crm:task:process` 权限。跟进标题及1～30个24小时间隔由发布规则明确固定，截止时间从原Activity登记时间计算，重开不顺延。
+
+宿主先构造同一个CRM实例，用闭包将 `timelineParticipants` 接回该实例，再建立同一个公共自动化与协作runtime；`handoff()` 必须指向该自动化实例。所有闭包须在接收请求前完成，缺参加者拒绝。`ruleDefinitions` 只返回待确认规则，不自动保存、授权、发布或运行。发布继续由当前本人沿原自动化API办理。
+
+当前双方成员、对象及字段权限在列表、详情、动作和原结果读取中重核；有CRM读权不等于有Rental源订单读权。Core关闭新业务后允许的原收据仍沿当前成员及对象读权，不能从unknown再建服务记录。原动作键通过固定摘要映射满足CRM标识长度，准备、执行、恢复使用同一映射；每个协作只允许一个Activity及一个后续Task。页面从客户详情进入“服务记录与跟进”，只读核对两步原收据；失败或未知的步骤在公共协作页接续。
+
+当前最小来源投影仅含完成事实与引用，无客户电话、邮箱、金额或任意URL。源Core撤权、删除或依据不可读时，时间线和通知消费者也不得再释放存储的源引用；本候选没有外发、联系客户或自动执行跟进内容。
 
 HTTP 路由为 `GET /api/cores/crm/settings`、`POST /api/cores/crm/settings`、`GET /api/cores/crm/operations/:operationId`，全部仅面向 `operator`。首次绑定仍走公共绑定接口。配置页的 `purpose: configuration` 只控制页面准入；配置 HTTP 使用 `business`，原收据使用 `original_receipt`。
 
