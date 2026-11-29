@@ -1,0 +1,18 @@
+# Archived originals are byte-preservation snapshots; do not normalize line endings.
+docs/历史归档/整理前快照-20261016/** -text
+docs/企业客户后台/历史归档/** -text whitespace=cr-at-eol
+# The committed lock uses CRLF bytes; treat that EOL as content, not trailing whitespace.
+package-lock.json -text whitespace=cr-at-eol
+# Migration bytes are release evidence and must not follow checkout-specific EOL conversion.
+apps/platform-api/prisma/migrations/** -text whitespace=cr-at-eol
+apps/platform-api/prisma/schema.prisma -text
+packages/rental-core/prisma/migrations/** -text whitespace=cr-at-eol
+packages/rental-core/prisma/schema.prisma -text
+packages/ai-native-data/prisma/** -text whitespace=cr-at-eol
+# Public runtime compilation must use the committed source bytes on every host.
+packages/platform-contracts/src/**/*.ts -text
+packages/core-contracts/src/**/*.ts -text
+packages/core-host/src/**/*.ts -text
+packages/platform-server/src/**/*.ts -text
+packages/platform-core-host/src/**/*.ts -text
+apps/platform-api/src/**/*.ts -text

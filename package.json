@@ -1,0 +1,17 @@
+{
+  "name": "zelo-crm-core",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "CRM独立源码；平台与组合宿主按固定SDK准备",
+  "workspaces": [
+    "packages/crm-core",
+    "apps/crm-api",
+    "apps/crm-admin"
+  ],
+  "scripts": {
+    "build:core": "npm run build -w @rental-os/crm-core",
+    "build:api": "npm run build -w @rental-os/crm-api",
+    "build:admin": "npm run build -w @rental-os/crm-admin"
+  }
+}
