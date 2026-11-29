@@ -46,6 +46,18 @@ export default defineConfig(({ mode }) => {
     }, tailwindcss(), react()],
     css: { postcss: { plugins: platform.postcss } },
     resolve: { alias: platform.alias, extensions: platform.extensions },
+    // 固定workspace的合同产物为CJS；开发服务器须显式预构建浏览器实际使用的出口。
+    optimizeDeps: { include: [
+      "@rental-os/core-contracts", "@rental-os/core-contracts/automation", "@rental-os/core-contracts/automation/http",
+      "@rental-os/core-contracts/business-components", "@rental-os/core-contracts/business-components-http",
+      "@rental-os/core-contracts/collaboration/http", "@rental-os/core-contracts/github-discovery",
+      "@rental-os/platform-core-host/core-package-ports",
+      "@rental-os/platform-core-host/core-package-selection/protocol", "@rental-os/platform-core-host/core-package-preparation/protocol",
+      "@rental-os/platform-core-host/core-package-source-protocol",
+      "@rental-os/crm-core/contracts", "@rental-os/crm-core/timeline-contracts", "@rental-os/platform-contracts",
+      "@rental-os/platform-contracts/automation", "@rental-os/platform-contracts/commerce",
+      "@rental-os/platform-contracts/rich-text", "@rental-os/platform-contracts/subscription"
+    ] },
     server: { port, proxy: { "/api": { target: apiProxyTarget(env), changeOrigin: true } } }
   };
 });
