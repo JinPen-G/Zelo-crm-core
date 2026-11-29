@@ -16,9 +16,10 @@ export const CRM_HTTP = {
     summary: "核对本人原配置操作", params: z.object({ operationId: CrmIdSchema }).strict(), response: CrmReceiptLookupSchema },
   ...CRM_CUSTOMER_HTTP, ...CRM_TIMELINE_HTTP
 } as const;
+export const crmHttpActionId = (action: keyof typeof CRM_HTTP) => action.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`);
 export function createCrmHttpContribution(): CoreHttpContribution {
   return CoreHttpContributionSchema.parse({ coreId: CRM_CORE_ID, implementationVersion: CRM_CORE_VERSION,
-    routes: Object.entries(CRM_HTTP).map(([id, route]) => ({ id: id.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`), method: route.method, path: `/${route.path}`,
+    routes: Object.entries(CRM_HTTP).map(([id, route]) => ({ id: crmHttpActionId(id as keyof typeof CRM_HTTP), method: route.method, path: `/${route.path}`,
       audiences: ["operator"], permissions: [{ resource: route.resource, action: route.permission }],
       purpose: route.purpose, startsNewBusiness: route.startsNewBusiness })) });
 }
