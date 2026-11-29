@@ -45,6 +45,8 @@ Agent 工具和销售策略由本 Core 提供，宿主通过公开出口组合�
 
 [原迁移](migrations/001-crm.sql)保留三个配置表及原摘要；[客户增量](migrations/002-customers.sql)和[服务跟进增量](migrations/003-service-followup.sql)分别增加客户主关联与原操作、Activity/Task及原操作表。主键、索引、关联与每条业务查询均含租户边界。迁移必须经过所选 Core 的原部署流程，不能追加到零 Core 平台迁移或应用启动逻辑。
 
+[物理观察](src/data-plan.ts)先核三份原SQL摘要，再将显式InnoDB与早期省略外键动作的写法转换为公共结构解释器支持的等价表示；MySQL原账和迁移字节不改。实际引擎、列、索引、CHECK与外键仍须从当前数据库核定，不能只凭迁移成功放行。
+
 ## 原服务完成与跟进
 
 [collaboration](src/collaboration.ts) 的 `createCrmServiceCollaboration` 接收来源Core正式清单、完成事件、当前对象投影和 `confirm` 原事实参加者；标准公共服务只持有引用。Rental场景使用其正式 `createRentalServiceCompletion`，完成终点是原 `order.settle` 成功收据。客户由用户明确选择，缺失或多关联保存待人工状态，绝不按名称或联系方式建客户。
