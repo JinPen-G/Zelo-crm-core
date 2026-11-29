@@ -35,6 +35,7 @@ export const crmCollaborationOperationId = (key: string) => `auto${createHash("s
 const principal = (actor: AutomationActor): CorePrincipal => ({ tenantId: actor.tenantId, subjectId: actor.userId, audience: "operator" });
 class WaitingMapping extends Error {}
 type Action = "activity.recordService" | "task.createFollowUp";
+const actionIds = { "activity.recordService": "activity.record-service", "task.createFollowUp": "task.create-follow-up" } as const;
 
 export function createCrmServiceCollaboration<Tx extends PlatformCoreTransaction>(input: {
   database: AutomationDatabase<Tx>; identities: AutomationIdentityReader<Tx>; manifest: CoreManifest;
@@ -57,9 +58,9 @@ export function createCrmServiceCollaboration<Tx extends PlatformCoreTransaction
     resolve: (coreId, type, version) => coreId === CRM_CORE_ID ? ownEvents.resolve(coreId, type, version) : source.events.resolve(coreId, type, version) };
   const actions = registerCoreAutomationActions([{ manifest: input.manifest, contribution: { coreId: CRM_CORE_ID,
     implementationVersion: CRM_CORE_VERSION, actions: [
-      { id: "activity.recordService", version: 1, title: "登记原租赁服务完成事实", approval: "not_required", retry: "never", input: [],
+      { id: actionIds["activity.recordService"], version: 1, title: "登记原租赁服务完成事实", approval: "not_required", retry: "never", input: [],
         permissions: [{ resource: "customer", action: "read" }, { resource: "activity", action: "record" }] },
-      { id: "task.createFollowUp", version: 1, title: "沿原服务记录建立本人跟进", approval: "not_required", retry: "never",
+      { id: actionIds["task.createFollowUp"], version: 1, title: "沿原服务记录建立本人跟进", approval: "not_required", retry: "never",
         permissions: [{ resource: "customer", action: "read" }, { resource: "task", action: "create" }, { resource: "task", action: "process" }], input: [
           { id: "collaborationId", type: "text", maxLength: 128, required: true, nullable: false },
           { id: "activityId", type: "text", maxLength: 36, required: true, nullable: false },
@@ -70,9 +71,9 @@ export function createCrmServiceCollaboration<Tx extends PlatformCoreTransaction
   const definition: CollaborationDefinition = { id: `${source.manifest.id}.service-followup`, version: 1,
     title: "服务完成后登记CRM记录与跟进", source: source.definition,
     target: { coreId: CRM_CORE_ID, implementationVersion: CRM_CORE_VERSION, objectType: "customer", fields: ["name", "kind", "lifecycle"] },
-    steps: [ { id: "record-service", title: "登记服务记录", trigger: source.trigger, action: { coreId: CRM_CORE_ID, id: "activity.recordService", version: 1 } },
+    steps: [ { id: "record-service", title: "登记服务记录", trigger: source.trigger, action: { coreId: CRM_CORE_ID, id: actionIds["activity.recordService"], version: 1 } },
       { id: "follow-up", title: "建立后续跟进", trigger: { coreId: CRM_CORE_ID, type: "service.recorded", version: 1 },
-        action: { coreId: CRM_CORE_ID, id: "task.createFollowUp", version: 1 } } ] };
+        action: { coreId: CRM_CORE_ID, id: actionIds["task.createFollowUp"], version: 1 } } ] };
   const registry = registerCoreCollaborations({ manifests: [source.manifest, input.manifest], events, actions, definitions: [definition] });
   const objects = new CollaborationObjects([source.object, input.object]), runs = new CollaborationRuns(registry, objects);
   const active = new WeakMap<Tx, { invocation: AutomationActionInvocation; action: Action; run: CollaborationRun; executing: boolean }>();
@@ -129,7 +130,7 @@ export function createCrmServiceCollaboration<Tx extends PlatformCoreTransaction
     });
   }
   const participants = (["activity.recordService", "task.createFollowUp"] as const).map(action => {
-    const participant: CoreAutomationActionParticipant<Tx> = { coreId: CRM_CORE_ID, actionId: action, version: 1,
+    const participant: CoreAutomationActionParticipant<Tx> = { coreId: CRM_CORE_ID, actionId: actionIds[action], version: 1,
       async withCurrentAuthority(request, purpose, work) {
         if (purpose === "prepare") {
           // 仅把同源原执行和关系定位独立提交。目标停用/短暂不可用或后续prepare失败
@@ -271,9 +272,9 @@ export function createCrmServiceCollaboration<Tx extends PlatformCoreTransaction
       if (!Number.isInteger(options.delayDays) || options.delayDays < 1 || options.delayDays > 30) throw new Error("crm_followup_days_invalid");
       return [
         { name: "租赁完成登记服务记录", trigger: { kind: "event", ...source.trigger }, conditions: [],
-          action: { kind: "core", coreId: CRM_CORE_ID, id: "activity.recordService", version: 1, input: {} }, limits: options.limits },
+          action: { kind: "core", coreId: CRM_CORE_ID, id: actionIds["activity.recordService"], version: 1, input: {} }, limits: options.limits },
         { name: "服务记录登记后创建跟进", trigger: { kind: "event", coreId: CRM_CORE_ID, type: "service.recorded", version: 1 }, conditions: [],
-          action: { kind: "core", coreId: CRM_CORE_ID, id: "task.createFollowUp", version: 1, input: {
+          action: { kind: "core", coreId: CRM_CORE_ID, id: actionIds["task.createFollowUp"], version: 1, input: {
             collaborationId: { kind: "event_field", field: "collaborationId" }, activityId: { kind: "event_field", field: "activityId" },
             title: { kind: "literal", value: options.title }, delayDays: { kind: "literal", value: options.delayDays } } }, limits: options.limits }
       ].map(value => AutomationRuleDefinitionSchema.parse(value));

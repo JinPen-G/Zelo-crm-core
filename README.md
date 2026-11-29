@@ -8,6 +8,15 @@
 
 [source-dependencies.lock.json](source-dependencies.lock.json) 是该固定版本 CRM 与公共 SDK 的依赖闭包投影；保留原版本、resolved、integrity，并明确记录原锁缺失的29项嵌套/可选依赖。它不是可执行安装锁，不把底座workspace链接当作本仓已有包。公共 SDK 必须从固定 Zelo 来源经正式准备入口取得；在准备完成前不运行根 npm install/ci，不从同名外部包猜测依赖。
 
+[正式准备入口](scripts/prepare-workspace.cjs)从固定Zelo与本仓Git提交生成可安装的开发源码归档及原锁闭包。默认只选CRM；显式追加Rental固定仓库/提交时复用其原准备器生成普通双Core组合，业务不进入底座归档。准备器不安装或连库，运行入口仍须同源标准包、部署锁及当前成员授权。
+
+```powershell
+node scripts/prepare-workspace.cjs --platform-repo '<固定Zelo目录>' --platform-commit '<Zelo完整SHA>' --commit '<本仓完整SHA>' --deps '<已锁工具链node_modules>' --out '<新归档绝对路径.tgz>'
+# 双Core在同一命令追加 --rental-repo '<独立Rental目录>' --rental-commit '<Rental完整SHA>'
+```
+
+解包后按 [API说明](apps/crm-api/README.md) 使用唯一宿主Client和正式迁移准备入口。输出 `crm.workspace.json` 固定所有源码、可执行npm锁和三方来源；来源投影文件不再被误当安装锁。当前源码候选未发布，准备成功也不代表数据库、HTTP或页面已通过。
+
 初始基线仅冻结原配置切片。后继候选在此来源之上补客户持久化、Activity/Task及跨Core窄适配，当前状态见[模块说明](packages/crm-core/README.md)；真实数据库及页面验收尚未完成。旧宿主相对平台配置与测试构建器仍须通过固定公共SDK接续；没有复制底座、原测试运行器、依赖、构建产物或私有资料。包内原 settings.test.cjs 完整保留，已有断言不删减。
 
 ## 原客户WIP检查点（未完成）

@@ -8,7 +8,7 @@
     "build": "tsc -p tsconfig.json",
     "lint": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/main.js",
-    "build:collaboration": "tsc -p tsconfig.rental-collaboration.json",
+    "build:collaboration": "node ../../scripts/build-selected-prisma.cjs --project tsconfig.rental-collaboration.json --mode rental",
     "start:collaboration": "node dist-collaboration/rental-collaboration-main.js",
     "prepare:deployment": "node dist/prepare-deployment.js",
     "register:permissions": "node dist/register-permissions.js"
