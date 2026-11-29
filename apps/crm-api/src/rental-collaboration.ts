@@ -8,7 +8,7 @@ import { corePrismaMigrationName } from "@rental-os/core-contracts/deployment";
 import { PlatformCoreAccess } from "@rental-os/platform-core-host";
 import { createPlatformAutomation, PlatformAutomationModule, createPlatformAutomationOpenApi,
   withPlatformAutomationHttpAccess, type PlatformAutomationRuntime } from "@rental-os/platform-server/automation";
-import { createPlatformCollaboration, PlatformCollaborationModule, createPlatformCollaborationOpenApi,
+import { createPlatformCollaboration, createCollaborationRetention, PlatformCollaborationModule, createPlatformCollaborationOpenApi,
   withPlatformCollaborationHttpAccess, type PlatformCollaborationRuntime } from "@rental-os/platform-server/collaboration";
 import { composeRentalApplication } from "@rental-os/rental-api/assembly";
 import type { RentalHostCoreContext, RentalHostCoreSetup } from "@rental-os/rental-api/additional-cores";
@@ -89,8 +89,10 @@ export function composeRentalCrmCollaboration(input: { database: RentalHostCoreC
       tx => host.coreReadSources.catalogueForTransaction(tx).availability), handoff: requireHandoff });
   connection = createCrmServiceCollaboration<Tx>({ database: input.database, identities: host.rental.authSource,
     manifest: fixed.manifest, source, object: crm.collaborationObjects, timeline: crm.timeline, handoff: requireHandoff });
+  const retention = createCollaborationRetention<Tx>();
   automation = createPlatformAutomation<Tx>({ database: input.database, identities: host.rental.authSource,
-    principals: source.principals, cores: connection.cores });
+    principals: source.principals, cores: connection.cores,
+    executionRetention: [retention.execution], eventRetention: [retention.event] });
   collaboration = createPlatformCollaboration<Tx>({ database: input.database, principals: source.principals,
     automation, cores: connection.collaboration });
   // 默认worker关闭，用户沿原受权advance推进；不建立第二计时器或后台管理员。

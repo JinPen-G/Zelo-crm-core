@@ -116,7 +116,7 @@ function CustomerEditor({ customerId, tenantId, userId }: { customerId?: string;
       setJournal({ pending: reference, blocked: false }); setFailure(false); setReceipt(undefined);
       let result: CrmCustomerReceipt;
       try {
-        result = CrmCustomerReceiptSchema.parse(await request(customerId ? `/customers/${encodeURIComponent(customerId)}` : "/customers", {
+        result = CrmCustomerReceiptSchema.parse(await request(customerId ? `/customers/${encodeURIComponent(customerId)}/update` : "/customers", {
           method: "post", data: input, retryAuthentication: false }));
         if (result.operationId !== reference.operationId || customerId && result.customerId !== customerId
           || result.action !== (customerId ? "updated" : "created")) throw new Error("CRM receipt mismatch");
