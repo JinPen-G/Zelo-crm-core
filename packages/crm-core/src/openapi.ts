@@ -42,7 +42,7 @@ export function createCrmOpenApi(): CoreOpenApiContribution {
     } };
     const operation: Record<string, unknown> = {
       operationId: name, summary: definition.summary, security: [{ bearerAuth: [] }],
-      "x-core-permissions": [`crm:settings:${definition.permission}`],
+      "x-core-permissions": [`crm:${definition.resource}:${definition.permission}`],
       "x-core-audiences": ["operator"], "x-core-purpose": definition.purpose, "x-core-starts-new-business": definition.startsNewBusiness,
       description: "需要原operator会话、当前租户Core授权、成员分配及本动作权限。租户不从请求读取；读取范围由当前角色决定。响应沿原平台{data,requestId}信封，正文schema放在data内。",
       responses: {

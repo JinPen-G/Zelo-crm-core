@@ -1,12 +1,12 @@
 /** CRM 自有业务合同。公共身份/绑定来自 Core 合同；这里不定义账号、订单或支付事实。 */
 import { z } from "zod";
+import { CrmIdSchema, CrmRevisionSchema } from "./contract-values";
+export { CrmIdSchema, CrmRevisionSchema } from "./contract-values";
 
 export const CRM_CORE_ID = "crm";
-export const CRM_CORE_VERSION = "0.1.0";
-export const CRM_DATA_VERSION = "0.1.0";
+export const CRM_CORE_VERSION = "0.1.1";
+export const CRM_DATA_VERSION = "0.1.1";
 export const CRM_DATA_READABLE = Object.freeze({ minInclusive: "0.1.0", maxExclusive: "0.2.0" });
-export const CrmIdSchema = z.string().min(1).max(36).regex(/^[a-zA-Z0-9_-]+$(?![\s\S])/);
-export const CrmRevisionSchema = z.number().int().safe().positive();
 export const CrmTimeZoneSchema = z.string().min(1).max(80).refine(value => {
   try { new Intl.DateTimeFormat("en", { timeZone: value }); return true; } catch { return false; }
 }, "须使用有效的 IANA 时区");
@@ -50,7 +50,8 @@ export const CrmReceiptLookupSchema = z.discriminatedUnion("status", [
 ]);
 export type CrmReceiptLookup = z.infer<typeof CrmReceiptLookupSchema>;
 export class CrmError extends Error {
-  constructor(readonly code: "denied" | "not_initialized" | "revision_conflict" | "operation_conflict" | "already_initialized", message: string) {
+  constructor(readonly code: "denied" | "not_initialized" | "revision_conflict" | "operation_conflict" | "already_initialized" | "not_found" | "state_conflict", message: string) {
     super(message); this.name = "CrmError";
   }
 }
+export * from "./customer-contracts";

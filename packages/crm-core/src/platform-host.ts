@@ -13,6 +13,9 @@ import { createMysqlCrmExecution, createMysqlCrmRepository, readCrmRemoval } fro
 import type { CrmStoredReceipt } from "./ports";
 import { createCrmServer } from "./server";
 import { CrmSettingsService } from "./service";
+import { CrmCustomerService } from "./customer-service";
+import { createCrmCustomerAuthority } from "./customer-platform";
+import { createMysqlCrmCustomerExecution } from "./customer-mysql";
 
 function sameBinding(left: CoreBinding | undefined, right: CoreBinding | undefined): boolean {
   return left === undefined ? right === undefined : right !== undefined && left.coreId === right.coreId
@@ -108,7 +111,9 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
     await scope.revalidate();
     return configuration;
   }, { isolationLevel: "ReadCommitted" });
-  return { service: new CrmSettingsService(execution), principals, server: createCrmServer({
+  const customers = new CrmCustomerService(createMysqlCrmCustomerExecution(input.database,
+    createCrmCustomerAuthority({ principals, access, audit: input.audit })));
+  return { service: new CrmSettingsService(execution), customers, principals, server: createCrmServer({
     resolveAuthorizedBinding, readConfiguration,
     initializationRepository(handle, scope) {
       const transaction = input.resolveTransaction(handle, scope);
