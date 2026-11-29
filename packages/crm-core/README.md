@@ -63,6 +63,10 @@ Agent 工具和销售策略由本 Core 提供，宿主通过公开出口组合�
 
 当前双方成员、对象及字段权限在列表、详情、动作和原结果读取中重核；有CRM读权不等于有Rental源订单读权。Core关闭新业务后允许的原收据仍沿当前成员及对象读权，不能从unknown再建服务记录。原动作键通过固定摘要映射满足CRM标识长度，准备、执行、恢复使用同一映射；每个协作只允许一个Activity及一个后续Task。页面从客户详情进入“服务记录与跟进”，只读核对两步原收据；失败或未知的步骤在公共协作页接续。
 
+显式服务身份通过同一 `composeCrmPlatformHost().serviceReads` 及来源Core的 `services.confirm` 接入 `createCrmServiceCollaboration({ serviceReads })`，返回 `services`；缺任一参加者保持未装配。只登记 `crm / service.recorded / v1`，对象范围必须显式选客户，字段仅 `collaborationId/activityId/customerRevision`。管理者和负责人均须当前CRM成员、客户主关联及原活动/待办读权；投影再次核原Activity、原事件摘要和Rental来源事实，撤销源侧读权也会拒绝。服务读口使用 `CrmServiceRecordedReadSchema`，不调用人类会话或自动化执行入口；`crm.service-recorded@1` 连接器只出站，不接受外部创建Customer、Activity或Task。
+
+独占合成MySQL已验证普通41字符成员创建本人客户、原Rental结算至Activity/Task、部分成功及提交后失应答按原键恢复，结果仍各一条；31条映射与30版历史的API分页已完整读取。最终纠错/分页等页面尚未复验，不能用上述API或构建结果代替页面验收。服务身份/Webhook参加者的验证范围随宿主固定来源说明，公共协议与外部接收结果由其原运行器核定。
+
 当前最小来源投影仅含完成事实与引用，无客户电话、邮箱、金额或任意URL。源Core撤权、删除或依据不可读时，时间线和通知消费者也不得再释放存储的源引用；本候选没有外发、联系客户或自动执行跟进内容。
 
 HTTP 路由为 `GET /api/cores/crm/settings`、`POST /api/cores/crm/settings`、`GET /api/cores/crm/operations/:operationId`，全部仅面向 `operator`。首次绑定仍走公共绑定接口。配置页的 `purpose: configuration` 只控制页面准入；配置 HTTP 使用 `business`，原收据使用 `original_receipt`。

@@ -26,6 +26,7 @@ import type { CollaborationObjectParticipant } from "@rental-os/core-contracts/c
 export interface CrmPlatformHost<Tx extends PlatformCoreTransaction> {
   service: CrmSettingsService; customers: CrmCustomerService; timeline: CrmTimelineService<Tx>;
   collaborationObjects: CollaborationObjectParticipant<Tx>; principals: PlatformPrincipalAuthority<Tx>; server: CoreServerContribution;
+  serviceReads: ReturnType<typeof createCrmTimelineAuthority<Tx>>["serviceReads"];
 }
 
 function sameBinding(left: CoreBinding | undefined, right: CoreBinding | undefined): boolean {
@@ -127,7 +128,8 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
     createCrmCustomerAuthority({ principals, access, audit: input.audit })));
   const timelineAuthority = createCrmTimelineAuthority({ principals, users: input.users, access, audit: input.audit, participants: input.timelineParticipants });
   const timeline = new CrmTimelineService(createMysqlCrmTimelineExecution(input.database, timelineAuthority.authority));
-  return { service: new CrmSettingsService(execution), customers, timeline, collaborationObjects: timelineAuthority.objects, principals, server: createCrmServer({
+  return { service: new CrmSettingsService(execution), customers, timeline, collaborationObjects: timelineAuthority.objects,
+    serviceReads: timelineAuthority.serviceReads, principals, server: createCrmServer({
     resolveAuthorizedBinding, readConfiguration,
     initializationRepository(handle, scope) {
       const transaction = input.resolveTransaction(handle, scope);

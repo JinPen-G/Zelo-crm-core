@@ -21,6 +21,9 @@ import { CrmActivitySchema, CrmCreateFollowUpSchema, CrmRecordServiceSchema, typ
 import type { CrmTimelineService, CrmTimelineRequest, CrmTimelineContext } from "./timeline-service";
 import type { createCrmTimelineAuthority } from "./timeline-platform";
 import { MysqlCrmTimelineStore } from "./timeline-mysql";
+import type { ServicePrincipal } from "@rental-os/core-contracts/service-identities";
+import { createCrmCollaborationServices } from "./collaboration-services";
+export { CrmServiceRecordedReadSchema } from "./collaboration-services";
 
 export interface CrmServiceSourceParticipant<Tx extends PlatformCoreTransaction> {
   manifest: CoreManifest; events: CoreEventRegistry; authority: AutomationEventCommitAuthority<Tx>;
@@ -30,6 +33,8 @@ export interface CrmServiceSourceParticipant<Tx extends PlatformCoreTransaction>
   eventFields: AutomationCoreParticipants<Tx>["eventFields"];
   /** 原来源必须同时确认本事件、原业务收据和当前对象/字段可读范围。 */
   confirm(transaction: Tx, actor: AutomationActor, event: CoreEventEnvelope, purpose: AutomationObservationPurpose): Promise<CrmServiceSource>;
+  /** 可选服务身份观察，缺失时服务/Webhook不可用，普通人类协作保持原入口。 */
+  services?: { confirm(transaction: Tx, principal: ServicePrincipal, event: CoreEventEnvelope, purpose: AutomationObservationPurpose): Promise<CrmServiceSource> };
 }
 export const crmCollaborationOperationId = (key: string) => `auto${createHash("sha256").update(`crm-collaboration:${key}`).digest("hex").slice(0, 32)}`;
 const principal = (actor: AutomationActor): CorePrincipal => ({ tenantId: actor.tenantId, subjectId: actor.userId, audience: "operator" });
@@ -42,6 +47,7 @@ export function createCrmServiceCollaboration<Tx extends PlatformCoreTransaction
   source: CrmServiceSourceParticipant<Tx>; object: CollaborationObjectParticipant<Tx>; timeline: CrmTimelineService<Tx>;
   /** 同一宿主在完整注册后供给原handoff；不装配时业务拒绝，不能丢弃成功事件。 */
   handoff(): AutomationEventHandoff<Tx>;
+  serviceReads?: ReturnType<typeof createCrmTimelineAuthority<Tx>>["serviceReads"];
 }) {
   const source = input.source;
   if (input.manifest.id !== CRM_CORE_ID || input.manifest.version !== CRM_CORE_VERSION || source.manifest.id === CRM_CORE_ID
@@ -266,7 +272,28 @@ export function createCrmServiceCollaboration<Tx extends PlatformCoreTransaction
       if (requestFingerprint(selected) !== requestFingerprint(definition)) throw new ForbiddenException("协作声明与固定装配不同");
       await assertAccess(tx, { tenantId: user.tenantId, userId: user.id, audience: "operator" }, purpose);
     } };
-  return { cores, collaboration, timelineParticipants, definition,
+  const services = input.serviceReads && source.services ? createCrmCollaborationServices<Tx>({
+    withCustomer: input.serviceReads.withCustomer,
+    async readEvent(tx, principal, id, purpose) {
+      if (principal.kind !== "service" || principal.audience !== "service") throw new ForbiddenException("需要显式服务主体");
+      const value = await event(tx, principal.tenantId, id);
+      if (value.coreId !== CRM_CORE_ID || value.type !== "service.recorded" || value.version !== 1)
+        throw new ForbiddenException("不是原CRM服务记录事件");
+      const originals = await tx.$queryRaw<Array<{ fingerprint: string; receiptReference: string | null }>>`
+        SELECT fingerprint,receiptReference FROM automation_events WHERE tenantId=${principal.tenantId} AND id=${id}`;
+      if (originals.length !== 1 || requestFingerprint(value) !== originals[0].fingerprint) throw new ForbiddenException("CRM原事件已不一致");
+      await ownAuthority.confirm(tx, value, originals[0].receiptReference);
+      return input.serviceReads!.withCustomer(tx, { tenantId: principal.tenantId, userId: principal.ownerUserId }, value.object.objectId, purpose, async () => {
+        const activity = await store(tx, principal.tenantId).activity(String(value.payload.activityId));
+        if (!activity || activity.revoked || activity.customerId !== value.object.objectId || activity.collaborationId !== value.payload.collaborationId)
+          throw new ForbiddenException("CRM原服务记录当前不可读");
+        const confirmed = await source.services!.confirm(tx, principal, await event(tx, principal.tenantId, activity.source.eventId), purpose);
+        if (requestFingerprint(confirmed) !== requestFingerprint(activity.source)) throw new ForbiddenException("CRM来源完成事实已不可读或改变");
+        return value;
+      });
+    }
+  }) : undefined;
+  return { cores, collaboration, timelineParticipants, definition, services,
     /** 静态配置建议仍由当前操作者沿原规则API保存/发布，不在启动时自动获权或启用。 */
     ruleDefinitions(options: { title: string; delayDays: number; limits: AutomationRuleDefinition["limits"] }): AutomationRuleDefinition[] {
       if (!Number.isInteger(options.delayDays) || options.delayDays < 1 || options.delayDays > 30) throw new Error("crm_followup_days_invalid");

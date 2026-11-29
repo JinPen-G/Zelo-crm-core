@@ -11,6 +11,7 @@ import { CRM_CORE_ID, CRM_CORE_VERSION, CRM_DATA_READABLE, CrmError } from "./co
 import { MysqlCrmCustomerRepository } from "./customer-mysql";
 import type { CrmTimelineMysqlAuthority } from "./timeline-mysql";
 import type { CrmTimelineContext, CrmTimelineRequest } from "./timeline-service";
+import { lockCrmServiceMember } from "./collaboration-services";
 
 export function createCrmTimelineAuthority<Tx extends PlatformCoreTransaction>(input: {
   principals: PlatformPrincipalAuthority<Tx>; users: PlatformCoreUsers<Tx> & AutomationIdentityReader<Tx>; access: PlatformCoreAccess<Tx>;
@@ -30,16 +31,17 @@ export function createCrmTimelineAuthority<Tx extends PlatformCoreTransaction>(i
     return (async () => { const lease = await input.principals.lock(tx, request.principal, request.principal.tenantId);
       const result = await work(lease.user); await lease.revalidate(); return result; })();
   };
-  const validate = async (tx: Tx, request: CrmTimelineRequest, user: SystemUserRow, permissions: readonly string[], original?: CoreBinding) => {
-    if (user.tenantId !== request.principal.tenantId || user.id !== request.principal.subjectId || !user.isActive
+  const validateMember = async (tx: Tx, member: { tenantId: string; userId: string }, purpose: CrmTimelineRequest["purpose"],
+    action: CrmTimelineRequest["action"], user: SystemUserRow, permissions: readonly string[], original?: CoreBinding) => {
+    if (user.tenantId !== member.tenantId || user.id !== member.userId || !user.isActive
       || user.mustChangePassword || user.isSaasAdmin || !["own", "all"].includes(user.dataScope)
       || permissions.some(permission => !hasEffectivePermission(user.permissions, permission)))
       throw new CrmError("denied", "CRM当前成员或动作/字段权限不足");
-    if (request.purpose === "business") {
+    if (purpose === "business") {
       await input.access.requireMember(tx, user, CRM_CORE_ID); await input.access.requireBusinessAdmission(tx, CRM_CORE_ID);
-      if (request.action !== "read") await input.access.requireNewBusiness(tx, user.tenantId);
+      if (action !== "read") await input.access.requireNewBusiness(tx, user.tenantId);
     } else {
-      if (request.purpose !== "original_receipt" || request.action !== "read") throw new CrmError("denied", "原结果用途不能新增业务");
+      if (purpose !== "original_receipt" || action !== "read") throw new CrmError("denied", "原结果用途不能新增业务");
       const assignments = await tx.$queryRaw<Array<{ state: string }>>`SELECT state FROM platform_member_core_assignments
         WHERE tenant_id=${user.tenantId} AND core_id=${CRM_CORE_ID} AND user_id=${user.id} FOR UPDATE`;
       if (assignments[0]?.state !== "assigned") throw new CrmError("denied", "CRM原结果读取成员资格已撤回");
@@ -50,6 +52,8 @@ export function createCrmTimelineAuthority<Tx extends PlatformCoreTransaction>(i
       throw new CrmError("denied", "CRM原绑定或数据版本已变化");
     return binding;
   };
+  const validate = (tx: Tx, request: CrmTimelineRequest, user: SystemUserRow, permissions: readonly string[], original?: CoreBinding) =>
+    validateMember(tx, { tenantId: request.principal.tenantId, userId: request.principal.subjectId }, request.purpose, request.action, user, permissions, original);
   const authority: CrmTimelineMysqlAuthority<Tx> = {
     withCurrent: (tx, request, work) => withUser(tx, request, async user => {
       const permissions = ["crm:customer:read", "crm:activity:read", "crm:task:read",
@@ -119,5 +123,19 @@ export function createCrmTimelineAuthority<Tx extends PlatformCoreTransaction>(i
       });
     }
   };
-  return { authority, objects };
+  const serviceReads = {
+    async withCustomer<T>(tx: Tx, member: { tenantId: string; userId: string }, customerId: string,
+      purpose: CrmTimelineRequest["purpose"], work: () => Promise<T>): Promise<T> {
+      const user = await lockCrmServiceMember(tx, input.users, member);
+      const permissions = ["crm:customer:read", "crm:activity:read", "crm:task:read"];
+      const binding = await validateMember(tx, member, purpose, "read", user, permissions);
+      const customer = await new MysqlCrmCustomerRepository(tx, member.tenantId,
+        async () => { throw new Error("service_customer_read_only"); }).customer(customerId, member.userId);
+      if (!customer || purpose === "business" && customer.archived) throw new CrmError("denied", "服务负责人没有当前客户主关联范围");
+      const result = await work();
+      await validateMember(tx, member, purpose, "read", await lockCrmServiceMember(tx, input.users, member), permissions, binding);
+      return result;
+    }
+  };
+  return { authority, objects, serviceReads };
 }

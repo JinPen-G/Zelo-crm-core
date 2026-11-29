@@ -31,7 +31,17 @@ npm run start:collaboration -w @rental-os/crm-api
 
 双Core宿主在同一自动化实例静态装配协作 `executionRetention` 与 `eventRetention`，清理前核当前租户的原执行/事件引用。时间线所需事件及成功步骤引用继续保留；只有引用按正式生命周期释放后才交原有界清理器处理，不删除第18外键或另记成功账。
 
-当前公开接线仍为开发候选；真实双Core、页面、撤权/停用与unknown验收须列明三个仓库完整固定SHA。无模型调用、外发、发布或生产迁移证据。
+### 显式服务身份与原事件出站
+
+`composeRentalCrmCollaboration().serviceIntegration` 给出两Core各自的 `participants.cores`、`participants.operations` 与 `connectors`。`rental/order.settled/v1` 读取原订单完成事件；`crm/service.recorded/v1` 读取原Activity及其受权Rental来源。只接受显式选定对象，字段从各Core同源schema选取；服务主体始终是 `ServicePrincipal`，负责人仅用于当前委托复权。未登记普通订单、客户、Activity或Task写操作，也没有入站写连接器。
+
+选装宿主将这组 `participants` 传给公共 `createPlatformServiceIdentities`，把 `connectors` 传给 `createPlatformWebhooks`；两者使用同一个数据库、原 `PlatformAuthenticationRepository`（含已选择的extension）与正式 `PLATFORM_COMMERCE`，服务占用登记沿 `serviceIdentityCommerceAuthority()`。不得另建一个缺extension的身份仓储，不得把Rental负责人变成AutomationActor。上述工厂、Guard、模块及OpenAPI分别沿 `@rental-os/platform-server/service-identities`、`/external-webhooks` 正式出口组合。
+
+同一Webhook实例的 `application.outbound` / `application.retention` 经宿主的可选 `outbound` / `eventRetention` 交给**这个**自动化实例。若用闭包解决构造顺序，闭包须在接收请求前完成；未完成时抛错，不能返回空成功。既有协作execution/event保留参加者仍登记，不另建worker或事件账。默认 `rentalCrmCollaborationModule` 继续只挂普通协作；静态端口返回不表示服务HTTP、经营额度或外发已启用。
+
+公开输入是各Core的 `RentalServiceCompletionReadSchema` / `CrmServiceRecordedReadSchema`；正式HTTP路由分别为 `/api/integrations/services/rental/order.settled/v1` 与 `/api/integrations/services/crm/service.recorded/v1`。原服务凭据、租户头、租约和服务范围仍由公共运行器验证。当前合成库定向证据只覆盖Core参加者的当前成员/对象/字段及原事实读取，不包括第19迁移、真实凭据管理或外部Webhook投递。
+
+当前公开接线仍为开发候选；原独占合成库已验证真实双Core原业务、撤权/停用、部分成功和unknown同键恢复。最终纠错/分页/排队换会话页面尚未实页复验；API、内存行为及构建分别留证，不能互相替代。验收组合须列明三个仓库完整固定SHA，无模型调用、外发、发布或生产迁移证据。
 
 ## 固定材料与准备
 

@@ -33,7 +33,11 @@ function selection(value: CoreDeploymentLock) {
   return { lock, crm, rental };
 }
 export function composeRentalCrmCollaboration(input: { database: RentalHostCoreContext["database"];
-  configuration: ConfigService; lock: CoreDeploymentLock }) {
+  configuration: ConfigService; lock: CoreDeploymentLock;
+  /** 同根Webhook实例的原交接/保留参加者；缺省不创建连接或启动外发。 */
+  outbound?: Parameters<typeof createPlatformAutomation<Tx>>[0]["outbound"];
+  eventRetention?: Parameters<typeof createPlatformAutomation<Tx>>[0]["eventRetention"];
+}) {
   const { lock, crm: pin, rental: rentalPin } = selection(input.lock), entry = require.resolve("@rental-os/crm-core");
   const fixed = requireCorePackagePin(resolve(dirname(entry), ".."), pin, coreDeploymentHostVersions(lock));
   let connection: ReturnType<typeof createCrmServiceCollaboration<Tx>> | undefined;
@@ -88,15 +92,20 @@ export function composeRentalCrmCollaboration(input: { database: RentalHostCoreC
     workspacePrincipals: host.rental.authSource, access: new PlatformCoreAccess(host.coreReadSources.term, host.catalogue.availability,
       tx => host.coreReadSources.catalogueForTransaction(tx).availability), handoff: requireHandoff });
   connection = createCrmServiceCollaboration<Tx>({ database: input.database, identities: host.rental.authSource,
-    manifest: fixed.manifest, source, object: crm.collaborationObjects, timeline: crm.timeline, handoff: requireHandoff });
+    manifest: fixed.manifest, source, object: crm.collaborationObjects, timeline: crm.timeline, handoff: requireHandoff,
+    serviceReads: crm.serviceReads });
   const retention = createCollaborationRetention<Tx>();
   automation = createPlatformAutomation<Tx>({ database: input.database, identities: host.rental.authSource,
     principals: source.principals, cores: connection.cores,
-    executionRetention: [retention.execution], eventRetention: [retention.event] });
+    outbound: input.outbound, executionRetention: [retention.execution], eventRetention: [retention.event, ...input.eventRetention ?? []] });
   collaboration = createPlatformCollaboration<Tx>({ database: input.database, principals: source.principals,
     automation, cores: connection.collaboration });
   // 默认worker关闭，用户沿原受权advance推进；不建立第二计时器或后台管理员。
-  return { ...host, crm, automation, collaboration, ruleDefinitions: connection.ruleDefinitions };
+  if (!connection.services) throw new Error("固定双Core组合缺少显式服务事实读口");
+  return { ...host, crm, automation, collaboration, ruleDefinitions: connection.ruleDefinitions,
+    serviceIntegration: { participants: { cores: [source.services.authority, connection.services.authority],
+      operations: [...source.services.operations, ...connection.services.operations] },
+      connectors: [source.services.connector, connection.services.connector] } };
 }
 type Host = ReturnType<typeof composeRentalCrmCollaboration>;
 export function rentalCrmCollaborationModule(value: CoreDeploymentLock) {
