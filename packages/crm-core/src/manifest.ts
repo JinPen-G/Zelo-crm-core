@@ -11,7 +11,7 @@ export const CRM_MIGRATIONS = [
 ];
 const modules = ["contracts", "contract-values", "ports", "service", "server", "manifest", "http", "nest", "openapi", "mysql", "platform-host", "package", "metadata",
   "customer-contracts", "customer-ports", "customer-service", "customer-http", "customer-platform", "customer-mysql",
-  "timeline-contracts", "timeline-service", "timeline-mysql", "timeline-platform", "timeline-http", "data-plan", "collaboration"];
+  "timeline-contracts", "timeline-service", "timeline-mysql", "timeline-platform", "timeline-http", "data-plan", "collaboration", "collaboration-services"];
 export function createCrmManifest(source: CoreManifest["source"]): CoreManifest {
   return CoreManifestSchema.parse({
     manifestVersion: 1, id: CRM_CORE_ID, name: "销售 CRM", description: "独立销售 CRM Core：首次配置、本人客户管理与原操作核对",
