@@ -9,18 +9,30 @@ import tailwindcss from "@tailwindcss/vite";
 import { CoreDeploymentLockSchema } from "@rental-os/core-contracts";
 import { requireCorePackagePin } from "@rental-os/core-contracts/install";
 import { platformAdminVite } from "@rental-os/platform-admin/vite";
-import { apiProxyTarget, loadViteEnvironment, publicEnvironmentDefinitions } from "../../config/environment.cjs";
+// runner加载公共TS构建出口；原CJS环境入口仍交Node读取，避免被当作ESM执行。
+const { apiProxyTarget, loadViteEnvironment, publicEnvironmentDefinitions } = createRequire(import.meta.url)("../../config/environment.cjs") as typeof import("../../config/environment.cjs");
 
 export default defineConfig(({ mode }) => {
-  const env = loadViteEnvironment(mode, fileURLToPath(new URL(".", import.meta.url)), loadEnv, { offline: mode === "ai-offline" });
+  const collaboration = mode === "rental-collaboration";
+  // 组合模式不读取环境文件，但必须使用显式进程目标；不能因offline空配置回落到另一台本地宿主。
+  const env = collaboration ? process.env : loadViteEnvironment(mode, fileURLToPath(new URL(".", import.meta.url)), loadEnv,
+    { offline: mode === "ai-offline" });
+  if (collaboration && !env.API_PROXY_TARGET?.trim()) throw new Error("双Core开发/构建须显式提供 API_PROXY_TARGET，禁止回落到默认API端口");
   const lockFile = process.env.CORE_DEPLOYMENT_LOCK?.trim();
   if (!lockFile) throw new Error("CRM 后台构建须提供 CORE_DEPLOYMENT_LOCK，与 CRM API 使用同一固定标准包和部署锁");
   const lock = CoreDeploymentLockSchema.parse(JSON.parse(readFileSync(lockFile, "utf8")));
-  if (lock.cores.length !== 1 || lock.cores[0].manifest.id !== "crm" || lock.cores[0].manifest.scope.kind !== "tenant" || lock.dataCapabilities?.length)
-    throw new Error("本后台宿主只装配 CRM Core，不选择其他 Core 或数据能力");
+  const crm = lock.cores.find(pin => pin.manifest.id === "crm");
+  if (!crm || crm.manifest.scope.kind !== "tenant" || lock.dataCapabilities?.length
+    || collaboration && (lock.cores.length !== 2 || !lock.cores.some(pin => pin.manifest.id === "rental"))
+    || !collaboration && lock.cores.length !== 1)
+    throw new Error("CRM后台须选择单CRM，或显式rental-collaboration模式的固定Rental＋CRM组合");
   const require = createRequire(import.meta.url);
   const packageRoot = resolve(dirname(require.resolve("@rental-os/crm-core")), "..");
-  const { root, manifest } = requireCorePackagePin(packageRoot, lock.cores[0], lock.platform.versions);
+  const { root, manifest } = requireCorePackagePin(packageRoot, crm, lock.platform.versions);
+  if (collaboration) {
+    const rentalRoot = resolve(dirname(require.resolve("@rental-os/rental-core")), "..");
+    requireCorePackagePin(rentalRoot, lock.cores.find(pin => pin.manifest.id === "rental")!, lock.platform.versions);
+  }
   if (!manifest.entries.admin || resolve(require.resolve("@rental-os/crm-core/admin")) !== resolve(root, manifest.entries.admin))
     throw new Error("CRM 后台正式出口与已核定清单入口不一致");
   const port = Number(process.env.PORT ?? 5180);
@@ -33,10 +45,24 @@ export default defineConfig(({ mode }) => {
     define: publicEnvironmentDefinitions("admin", env),
     plugins: [...platform.plugins, { name: "crm-core-manifest",
       resolveId: (source: string) => source === "virtual:crm-core-manifest" ? virtual : undefined,
-      load: (id: string) => id === virtual ? `export default ${JSON.stringify(manifest)};` : undefined
+      load: (id: string) => id === virtual ? `export default ${JSON.stringify(manifest)}; export const collaboration = ${collaboration};` : undefined
     }, tailwindcss(), react()],
     css: { postcss: { plugins: platform.postcss } },
     resolve: { alias: platform.alias, extensions: platform.extensions },
+    // 固定workspace的合同产物为CJS；开发服务器须显式预构建浏览器实际使用的出口。
+    optimizeDeps: { force: true, include: [
+      "@rental-os/core-contracts", "@rental-os/core-contracts/automation", "@rental-os/core-contracts/automation/http",
+      "@rental-os/core-contracts/business-components", "@rental-os/core-contracts/business-components-http",
+      "@rental-os/core-contracts/collaboration", "@rental-os/core-contracts/collaboration/http", "@rental-os/core-contracts/github-discovery",
+      "@rental-os/platform-core-host/core-package-ports",
+      "@rental-os/platform-core-host/core-package-selection/protocol", "@rental-os/platform-core-host/core-package-preparation/protocol",
+      "@rental-os/platform-core-host/core-package-source-protocol",
+      "@rental-os/crm-core/contracts", "@rental-os/crm-core/timeline-contracts", "@rental-os/platform-contracts",
+      "@rental-os/platform-contracts/automation", "@rental-os/platform-contracts/commerce",
+      "@rental-os/platform-contracts/service-identities", "@rental-os/platform-contracts/federation",
+      "@rental-os/platform-contracts/external-webhooks", "@rental-os/platform-contracts/connectors",
+      "@rental-os/platform-contracts/rich-text", "@rental-os/platform-contracts/subscription"
+    ] },
     server: { port, proxy: { "/api": { target: apiProxyTarget(env), changeOrigin: true } } }
   };
 });

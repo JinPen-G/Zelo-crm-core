@@ -1,21 +1,30 @@
 /** 来源在发行时注入真实固定提交；清单只声明本包已提供的入口及配置权限。 */
 import { CoreManifestSchema, type CoreManifest } from "@rental-os/core-contracts";
 import { CRM_CORE_ID, CRM_CORE_VERSION, CRM_DATA_VERSION, CRM_DATA_READABLE } from "./contracts";
+import { CRM_CUSTOMER_PERMISSIONS } from "./customer-contracts";
+import { CRM_TIMELINE_PERMISSIONS } from "./timeline-contracts";
+export const CRM_MIGRATIONS = [
+  { id: "crm.initial", file: "migrations/001-crm.sql", sha256: "907309f837281f087c72f25675ddd129054b66f85edf69b2fd69cf07646f7a28" },
+  { id: "crm.v2-customers", file: "migrations/002-customers.sql", sha256: "99e42256b7e0b0bc54afd070006bff29aa57416d695434035768fb9c4d67b68f" },
+  { id: "crm.v3-service-followup", file: "migrations/003-service-followup.sql", sha256: "f80d73d0d60a5d6c107f5959cfd021ace6c9bcbe6ea64f415c9ae510e3f8dff1" },
+  { id: "crm.v4-platform-member-ids", file: "migrations/004-platform-member-ids.sql", sha256: "78b017c56c72716cec65af7b9f75df35f2a902c5776d3d2dcb7d78339ac2b99d" }
+];
+const modules = ["contracts", "contract-values", "ports", "service", "server", "manifest", "http", "nest", "openapi", "mysql", "platform-host", "package", "metadata",
+  "customer-contracts", "customer-ports", "customer-service", "customer-http", "customer-platform", "customer-mysql",
+  "timeline-contracts", "timeline-service", "timeline-mysql", "timeline-platform", "timeline-http", "data-plan", "collaboration", "collaboration-services"];
 export function createCrmManifest(source: CoreManifest["source"]): CoreManifest {
   return CoreManifestSchema.parse({
-    manifestVersion: 1, id: CRM_CORE_ID, name: "销售 CRM", description: "独立销售 CRM Core：首次配置、持久化与原操作核对",
+    manifestVersion: 1, id: CRM_CORE_ID, name: "销售 CRM", description: "独立销售 CRM Core：首次配置、本人客户管理与原操作核对",
     author: "Zelo contributors", version: CRM_CORE_VERSION, source, license: "MIT",
-    compatibility: { platform: { minInclusive: "0.1.17", maxExclusive: "0.2.0" },
+    compatibility: { platform: { minInclusive: "0.3.0", maxExclusive: "0.4.0" },
       contract: { minInclusive: "0.1.1", maxExclusive: "0.2.0" } },
     runtime: { node: { minInclusive: "22.12.0", maxExclusive: "25.0.0" } },
     entries: { server: "dist/index.js", admin: "admin/index.tsx", openapi: "openapi.json" },
-    permissions: [{ resource: "settings", action: "manage", name: "管理 CRM 业务配置" }],
+    permissions: [{ resource: "settings", action: "manage", name: "管理 CRM 业务配置" }, ...CRM_CUSTOMER_PERMISSIONS, ...CRM_TIMELINE_PERMISSIONS],
     scope: { kind: "tenant" },
-    data: { version: CRM_DATA_VERSION, readable: CRM_DATA_READABLE, migrations: [
-      { id: "crm.initial", file: "migrations/001-crm.sql", sha256: "907309f837281f087c72f25675ddd129054b66f85edf69b2fd69cf07646f7a28" }
-    ] },
+    data: { version: CRM_DATA_VERSION, readable: CRM_DATA_READABLE, migrations: CRM_MIGRATIONS },
     requires: [],
-    assets: ["package.json", ...["contracts", "ports", "service", "server", "manifest", "http", "nest", "openapi", "mysql", "platform-host", "package", "metadata"].map(name => `dist/${name}.js`),
-      ...["index", "contracts", "ports", "service", "server", "manifest", "http", "nest", "openapi", "mysql", "platform-host", "package", "metadata"].map(name => `dist/${name}.d.ts`)]
+    assets: ["package.json", "admin/customers.tsx", "admin/timeline.tsx", ...modules.map(name => `dist/${name}.js`),
+      ...["index", ...modules].map(name => `dist/${name}.d.ts`)]
   });
 }

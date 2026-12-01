@@ -9,12 +9,15 @@ import { createPlatformAdminApplication } from "@rental-os/platform-admin/applic
 import { createBrowserAdminSession } from "@rental-os/platform-admin/runtime";
 import { ADMIN_BRAND_NAME, AdminBrandMark } from "@rental-os/platform-admin/shell";
 import { applyMotionPreference, isMotionReduced } from "@rental-os/platform-admin/motion";
-import manifest from "virtual:crm-core-manifest";
+import { CollaborationPage } from "@rental-os/platform-admin/collaboration";
+import { AutomationPage } from "@rental-os/platform-admin/automation";
+import manifest, { collaboration } from "virtual:crm-core-manifest";
 
 const registered = registerCoreAdminPages([{ manifest, contribution: createCrmAdmin() }]);
 if (!registered.ok) throw new Error(registered.issues.map(issue => `${issue.field} ${issue.message}`).join("\n"));
 const session = createBrowserAdminSession({ baseURL: import.meta.env.VITE_API_BASE_URL ?? "/api", storageKey: "zelo:crm-admin" });
-const App = createPlatformAdminApplication({ brandName: ADMIN_BRAND_NAME, brand: <AdminBrandMark />, session, pages: registered.pages });
+const App = createPlatformAdminApplication({ brandName: ADMIN_BRAND_NAME, brand: <AdminBrandMark />, session, pages: registered.pages,
+  ...(collaboration ? { collaborationPage: CollaborationPage, automationPage: AutomationPage } : {}) });
 applyMotionPreference();
 MotionGlobalConfig.skipAnimations = isMotionReduced();
 const root = document.getElementById("root");

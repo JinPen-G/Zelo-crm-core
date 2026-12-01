@@ -2,7 +2,7 @@
 
 `@rental-os/crm-core` 是独立、租户范围的销售 CRM。公共平台提供身份、成员授权、绑定事务、后台外壳及审计；CRM 拥有业务合同、配置、数据迁移和页面。公共平台不导入本包，宿主按所选组合显式装配。
 
-当前 `0.1.0` 提供首次设置与日常配置：业务时区、默认币种、初始来源、不可覆盖的初始销售流程、修订冲突检查及原操作收据。客户、线索、商机、活动、提醒、导入导出尚未交付。自动化获客、自动化客户维护和 **CRM Agent 均为必备交付范围**，目前仍待实现。它是开发中的首个功能切片，不能据此认定完整销售 CRM 或生产安装已经验收。
+当前 `0.1.3` 候选保留首次设置与日常配置，增加本人客户持久化，以及跨 Core 服务完成记录和本人跟进的最小闭包。它不代表完整销售 CRM：线索、商机、完整活动管理、提醒、导入导出、自动化获客、自动化客户维护和 **CRM Agent** 仍须各自后继交付。当前候选仍在完成真实双 Core 页面及恢复边界验收。
 
 CRM Agent 的目标能力是接受业务目标，分析获权资料，拆解并执行计划，根据客户回复调整后续行动，持续完成潜客发现、资料补全、触达转化及客户跟进、复访和沉默唤醒。计划、工作记忆、等待与人工接管须可持久恢复；真实业务结果以原领域和渠道收据为准。范围内自动执行须有明确委托、额度与停止条件，超范围动作重新核定批准。
 
@@ -19,6 +19,8 @@ Agent 工具和销售策略由本 Core 提供，宿主通过公开出口组合�
 | `/platform-host` | 真实公共身份、Core 使用权、绑定和审计适配 |
 | `/nest` | 由宿主显式注册的 HTTP 模块 |
 | `/admin` | 配置页贡献，使用公共 React/UIArc 页面与表单 |
+| `/collaboration` | 显式来源参加者、CRM原动作/收据与同事务后继事件；不导入Rental |
+| `/timeline-contracts` | 服务记录、跟进、受权时间线及原收据的同源校验 |
 | `/package` | 生成并检查标准 Core 归档 |
 
 领域入口只消费 `core-contracts`、Zod 和 Node 标准库。SQL、Nest、公共身份及 React 依赖位于对应适配出口，不依赖 Rental、AI、行业 Prisma 模型或另一工作树的生成物。构建先准备所选正式公共包，`npm run build` 只编译本包，不触发公共包重建。
@@ -41,7 +43,31 @@ Agent 工具和销售策略由本 Core 提供，宿主通过公开出口组合�
 
 ## 数据与恢复
 
-[迁移](migrations/001-crm.sql)只创建 CRM 自有三表：`crm_pipeline_versions`、`crm_settings`、`crm_setting_operations`。主键、索引、关联与每条业务查询均含租户边界。迁移必须经过所选 Core 的原部署流程，不能追加到零 Core 平台迁移或应用启动逻辑。
+[原迁移](migrations/001-crm.sql)保留三个配置表及原摘要；[客户增量](migrations/002-customers.sql)和[服务跟进增量](migrations/003-service-followup.sql)分别增加客户主关联与原操作、Activity/Task及原操作表。主键、索引、关联与每条业务查询均含租户边界。迁移必须经过所选 Core 的原部署流程，不能追加到零 Core 平台迁移或应用启动逻辑。
+
+[成员引用增量](migrations/004-platform-member-ids.sql)将七个成员引用列扩大为200字符，沿公共 `MemberCoreAssignmentSchema` 接受正常建号的 `user_` 前缀。CRM自有对象及原操作ID仍限制36字符，账号与权限仍由原平台决定。部署先执行这份前进迁移，再启用0.1.3；旧三份SQL和历史收据不重写，不在应用启动时自动执行DDL。
+
+[物理观察](src/data-plan.ts)先核全部已登记SQL摘要，再将显式InnoDB与早期省略外键动作的写法转换为公共结构解释器支持的等价表示；MySQL原账和迁移字节不改。实际引擎、列、索引、CHECK与外键仍须从当前数据库核定，不能只凭迁移成功放行。
+
+客户修改使用 `POST /api/cores/crm/customers/:customerId/update`，与列表查询的 `/customers/query` 明确分开；HTTP政策、Nest、OpenAPI和后台沿同一合同，不能依赖路由登记顺序区分读取与修改权限。
+
+## 原服务完成与跟进
+
+[collaboration](src/collaboration.ts) 的 `createCrmServiceCollaboration` 接收来源Core正式清单、完成事件、当前对象投影和 `confirm` 原事实参加者；标准公共服务只持有引用。Rental场景使用其正式 `createRentalServiceCompletion`，完成终点是原 `order.settle` 成功收据。客户由用户明确选择，缺失或多关联保存待人工状态，绝不按名称或联系方式建客户。
+
+活动与跟进分别调用 [CrmTimelineService](src/timeline-service.ts)，在各自原事务内写业务、收据、审计及必要后继事件。`activity.recordService` 只接受原协作上下文中已确认的来源事实；`task.createFollowUp` 保留同一客户、Activity、映射版本和原动作键，接收者限当前本人且仍有CRM成员、客户主关联和 `crm:task:process` 权限。跟进标题及1～30个24小时间隔由发布规则明确固定，截止时间从原Activity登记时间计算，重开不顺延。
+
+宿主先构造同一个CRM实例，用闭包将 `timelineParticipants` 接回该实例，再建立同一个公共自动化与协作runtime；`handoff()` 必须指向该自动化实例。所有闭包须在接收请求前完成，缺参加者拒绝。`ruleDefinitions` 只返回待确认规则，不自动保存、授权、发布或运行。发布继续由当前本人沿原自动化API办理。
+
+公开自动化动作采用小写稳定码 `activity.record-service`、`task.create-follow-up`，静态目录、规则和参加者沿同一映射；领域服务及其原收据动作名保持 `activity.recordService`、`task.createFollowUp`。普通服务调用不能通过提供动作码取得协作授权。
+
+当前双方成员、对象及字段权限在列表、详情、动作和原结果读取中重核；有CRM读权不等于有Rental源订单读权。Core关闭新业务后允许的原收据仍沿当前成员及对象读权，不能从unknown再建服务记录。原动作键通过固定摘要映射满足CRM标识长度，准备、执行、恢复使用同一映射；每个协作只允许一个Activity及一个后续Task。页面从客户详情进入“服务记录与跟进”，只读核对两步原收据；失败或未知的步骤在公共协作页接续。
+
+显式服务身份通过同一 `composeCrmPlatformHost().serviceReads` 及来源Core的 `services.confirm` 接入 `createCrmServiceCollaboration({ serviceReads })`，返回 `services`；缺任一参加者保持未装配。只登记 `crm / service.recorded / v1`，对象范围必须显式选客户，字段仅 `collaborationId/activityId/customerRevision`。管理者和负责人均须当前CRM成员、客户主关联及原活动/待办读权；投影再次核原Activity、原事件摘要和Rental来源事实，撤销源侧读权也会拒绝。服务读口使用 `CrmServiceRecordedReadSchema`，不调用人类会话或自动化执行入口；`crm.service-recorded@1` 连接器只出站，不接受外部创建Customer、Activity或Task。
+
+独占合成MySQL已验证普通41字符成员创建本人客户、原Rental结算至Activity/Task、部分成功及提交后失应答按原键恢复，结果仍各一条；31条映射与30版历史的API分页已完整读取。最终纠错/分页等页面尚未复验，不能用上述API或构建结果代替页面验收。服务身份/Webhook参加者的验证范围随宿主固定来源说明，公共协议与外部接收结果由其原运行器核定。
+
+当前最小来源投影仅含完成事实与引用，无客户电话、邮箱、金额或任意URL。源Core撤权、删除或依据不可读时，时间线和通知消费者也不得再释放存储的源引用；本候选没有外发、联系客户或自动执行跟进内容。
 
 HTTP 路由为 `GET /api/cores/crm/settings`、`POST /api/cores/crm/settings`、`GET /api/cores/crm/operations/:operationId`，全部仅面向 `operator`。首次绑定仍走公共绑定接口。配置页的 `purpose: configuration` 只控制页面准入；配置 HTTP 使用 `business`，原收据使用 `original_receipt`。
 
@@ -62,6 +88,6 @@ node scripts/check-selected-prisma-types.cjs --deps /absolute/path/to/existing/n
 
 第一条复用仓库现有内存构建器，按正式包配置编译公共依赖及 CRM，并通过真实领域/SQL/公共绑定运行时验证提交、回滚、幂等、修订、隔离、就绪及接口一致性。SQL 运输和授权租约是测试 fixture，不代替真实 MySQL 或完整 Auth 验收。全部测试产物留在内存，临时目录必须保持不存在。第二条依赖公共后台源码 SDK 的开发配置；发行的后台入口只包含 `admin/index.tsx`，由消费者自己的宿主构建配置处理。
 
-构建后使用 `node dist/metadata.js manifest <仓库HTTPS地址> <固定提交>` 或 `openapi` 生成元数据；使用 `package <仓库HTTPS地址> <固定提交> <底座来源JSON> <新包.tgz>` 生成标准归档。命令核源码与固定提交一致，不覆盖已有归档。迁移摘要随原字节核验，归档只收清单声明文件，不包含根 `docs/`、测试依赖、环境或用户数据。
+构建后使用 `node dist/metadata.js manifest <仓库HTTPS地址> <固定提交>` 或 `openapi` 生成元数据；使用 `package <仓库HTTPS地址> <固定提交> <底座来源JSON> <新包.tgz> --source-repo <CRM Git根目录> --platform-repo <底座Git根目录>` 生成标准归档。两个仓库使用绝对路径，准备后的CRM源码须与固定Git原字节一致；公共接入手册只从指定底座提交读取，不要求独立CRM仓库持有底座历史。命令不覆盖已有归档。迁移摘要随原字节核验，归档只收清单声明文件，不包含根 `docs/`、测试依赖、环境或用户数据。
 
 真实数据库迁移、独立宿主启动、浏览器操作、标准包安装/升级/恢复与多 Core 并存验收仍须取得各自证据；静态包检查或离线通过不表示这些步骤已完成。

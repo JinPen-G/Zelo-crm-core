@@ -16,3 +16,20 @@ packages/core-host/src/**/*.ts -text
 packages/platform-server/src/**/*.ts -text
 packages/platform-core-host/src/**/*.ts -text
 apps/platform-api/src/**/*.ts -text
+
+# 原作者客户WIP来源冻结，保留交接时的实际字节
+packages/crm-core/admin/index.tsx -text
+packages/crm-core/src/contracts.ts -text
+packages/crm-core/src/http.ts -text
+packages/crm-core/src/index.ts -text
+packages/crm-core/src/manifest.ts -text
+packages/crm-core/src/nest.ts -text
+packages/crm-core/src/openapi.ts -text
+packages/crm-core/src/platform-host.ts -text
+packages/crm-core/admin/customers.tsx -text
+packages/crm-core/src/contract-values.ts -text
+packages/crm-core/src/customer-contracts.ts -text
+packages/crm-core/src/customer-http.ts -text
+packages/crm-core/src/customer-platform.ts -text
+packages/crm-core/src/customer-ports.ts -text
+packages/crm-core/src/customer-service.ts -text

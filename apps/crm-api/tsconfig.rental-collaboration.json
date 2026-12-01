@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "outDir": "dist-collaboration" },
+  "exclude": ["dist", "dist-collaboration"]
+}

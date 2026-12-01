@@ -6,9 +6,11 @@ import { createHash } from "node:crypto";
 import { empty, join, sqltag as sql } from "@prisma/client/runtime/library";
 import type { CorePhysicalDataObservation, CoreRemovalAssessment } from "@rental-os/core-contracts";
 import type { CoreHostSqlClient, CoreHostSqlTransaction } from "@rental-os/core-host/mysql";
-import { CRM_DATA_VERSION, CrmError, CrmIdSchema, CrmPipelineSchema, CrmRevisionSchema, CrmSettingsSchema,
+import { CRM_DATA_VERSION, CrmError, CrmIdSchema, CrmMemberIdSchema, CrmPipelineSchema, CrmRevisionSchema, CrmSettingsSchema,
   type CrmPipeline, type CrmSettings } from "./contracts";
 import type { CrmAccess, CrmExecution, CrmExecutionRequest, CrmRepository, CrmStoredReceipt } from "./ports";
+import { readCrmCurrentPhysicalData } from "./data-plan";
+export { readCrmCurrentPhysicalData as readCrmPhysicalData } from "./data-plan";
 
 export type CrmSqlTransaction = CoreHostSqlTransaction;
 interface SettingsRow {
@@ -95,13 +97,13 @@ export class MysqlCrmRepository implements CrmRepository {
     if (rows.length !== 1) throw new Error("CRM 原操作读取未返回唯一记录");
     const settings = CrmSettingsSchema.parse(jsonValue(rows[0].result));
     this.own(settings);
-    return { operationId, actorId: CrmIdSchema.parse(rows[0].actorId), fingerprint: rows[0].fingerprint, settings };
+    return { operationId, actorId: CrmMemberIdSchema.parse(rows[0].actorId), fingerprint: rows[0].fingerprint, settings };
   }
 
   async saveReceipt(receipt: CrmStoredReceipt): Promise<void> {
     const settings = CrmSettingsSchema.parse(receipt.settings);
     this.own(settings);
-    CrmIdSchema.parse(receipt.operationId); CrmIdSchema.parse(receipt.actorId);
+    CrmIdSchema.parse(receipt.operationId); CrmMemberIdSchema.parse(receipt.actorId);
     if (!/^[a-f0-9]{64}$(?![\s\S])/.test(receipt.fingerprint)) throw new Error("CRM 原操作指纹不符合合同");
     await this.tx.$executeRaw`INSERT INTO crm_setting_operations (tenant_id, operation_id, actor_id, fingerprint, result)
       VALUES (${this.tenantId}, ${receipt.operationId}, ${receipt.actorId}, ${receipt.fingerprint}, ${JSON.stringify(settings)})`;
@@ -176,7 +178,7 @@ function numericCheck(clause: string): string | undefined {
 }
 
 /** 读取真实 MySQL 元数据核定本版结构，零 DDL；迁移账和业务配置就绪仍由各自原入口检查。 */
-export async function readCrmPhysicalData(reader: Pick<CrmSqlTransaction, "$queryRaw">,
+export async function readCrmSettingsPhysicalData(reader: Pick<CrmSqlTransaction, "$queryRaw">,
   clock: () => Date = () => new Date()): Promise<CorePhysicalDataObservation | undefined> {
   const names = ["crm_pipeline_versions", "crm_settings", "crm_setting_operations"];
   const [tables, columns, indexes, checks, foreignKeys] = await Promise.all([
@@ -253,7 +255,7 @@ export async function readCrmPhysicalData(reader: Pick<CrmSqlTransaction, "$quer
       || key.targetTable !== target || key.targetColumn !== targetFields[i] || Number(key.sameSchema) !== 1
       || !["RESTRICT", "NO ACTION"].includes(key.deleteRule) || !["RESTRICT", "NO ACTION"].includes(key.updateRule));
   })) return;
-  return { version: CRM_DATA_VERSION, observedAt: clock().toISOString(),
+  return { version: "0.1.0", observedAt: clock().toISOString(),
     sha256: createHash("sha256").update(JSON.stringify({ tables, columns, indexes, checks, foreignKeys },
       (_key, value) => typeof value === "bigint" ? value.toString() : value)).digest("hex") };
 }
@@ -261,7 +263,7 @@ export async function readCrmPhysicalData(reader: Pick<CrmSqlTransaction, "$quer
 /** 停用不清空配置或历史；移除代码必须保留受权的配置、流程版本与原收据读取实现。 */
 export async function readCrmRemoval(reader: Pick<CrmSqlTransaction, "$queryRaw">, tenantId?: string): Promise<CoreRemovalAssessment> {
   const tenant = tenantId === undefined ? undefined : CrmIdSchema.parse(tenantId);
-  if (!await readCrmPhysicalData(reader)) return { blockers: [{ kind: "unknown", code: "crm_data_unavailable",
+  if (!await readCrmCurrentPhysicalData(reader)) return { blockers: [{ kind: "unknown", code: "crm_data_unavailable",
     message: "CRM 实际结构未核定，不能证明历史依赖已排空" }] };
   const where = tenant === undefined ? empty : sql`WHERE tenant_id = ${tenant}`;
   const rows = await reader.$queryRaw<Array<{ settings: number | bigint | boolean; pipelines: number | bigint | boolean; receipts: number | bigint | boolean }>>(sql`
@@ -274,5 +276,12 @@ export async function readCrmRemoval(reader: Pick<CrmSqlTransaction, "$queryRaw"
   const blockers: CoreRemovalAssessment["blockers"] = [];
   if (flag(rows[0].settings) || flag(rows[0].pipelines)) blockers.push({ kind: "history", code: "crm_configuration_retained", message: "存在 CRM 配置或历史流程版本，须保留受权读取实现" });
   if (flag(rows[0].receipts)) blockers.push({ kind: "history", code: "crm_receipts_retained", message: "存在 CRM 原操作收据，须保留原结果核对实现" });
+  const business = await reader.$queryRaw<Array<{ customers: number | bigint; activities: number | bigint; tasks: number | bigint }>>(sql`
+    SELECT (SELECT COUNT(*) FROM crm_customers ${where}) AS customers,
+      (SELECT COUNT(*) FROM crm_activities ${where}) AS activities,
+      (SELECT COUNT(*) FROM crm_followup_tasks ${where}) AS tasks`);
+  if (business.length !== 1) throw new Error("CRM业务依赖读取不完整");
+  if (Number(business[0].customers) + Number(business[0].activities) + Number(business[0].tasks) > 0)
+    blockers.push({ kind: "history", code: "crm_business_retained", message: "存在客户、服务记录或跟进任务，须保留原数据与受权读取实现" });
   return { blockers };
 }

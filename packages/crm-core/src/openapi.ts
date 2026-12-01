@@ -1,7 +1,7 @@
 /** 根据实际HTTP合同生成OpenAPI贡献，不复制第三份请求字段或声明未实现的路由。 */
 import { CoreOpenApiContributionSchema, coreOpenApiSchema, type CoreOpenApiContribution } from "@rental-os/core-contracts";
 import { z } from "zod";
-import { CRM_HTTP, CRM_HTTP_BASE, CrmErrorBodySchema } from "./http";
+import { CRM_HTTP, CRM_HTTP_BASE, CrmErrorBodySchema, crmHttpActionId } from "./http";
 import { CrmTimeZoneSchema, CrmSettingsSchema, CrmPipelineSchema } from "./contracts";
 
 /** 公共转换器故意拒绝 Effects；只显式记录 CRM 已知校验，不静默丢掉未来的新约束。 */
@@ -41,8 +41,8 @@ export function createCrmOpenApi(): CoreOpenApiContribution {
       data: crmOpenApiSchema(definition.response), requestId: { type: "string" }
     } };
     const operation: Record<string, unknown> = {
-      operationId: name, summary: definition.summary, security: [{ bearerAuth: [] }],
-      "x-core-permissions": [`crm:settings:${definition.permission}`],
+      operationId: `crm.${crmHttpActionId(action as keyof typeof CRM_HTTP)}`, summary: definition.summary, security: [{ bearerAuth: [] }],
+      "x-core-permissions": [`crm:${definition.resource}:${definition.permission}`],
       "x-core-audiences": ["operator"], "x-core-purpose": definition.purpose, "x-core-starts-new-business": definition.startsNewBusiness,
       description: "需要原operator会话、当前租户Core授权、成员分配及本动作权限。租户不从请求读取；读取范围由当前角色决定。响应沿原平台{data,requestId}信封，正文schema放在data内。",
       responses: {

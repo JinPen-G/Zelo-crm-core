@@ -20,6 +20,10 @@
     "src/**/*.ts"
   ],
   "exclude": [
-    "dist"
+    "dist",
+    "dist-collaboration",
+    "src/rental-collaboration.ts",
+    "src/rental-collaboration-main.ts",
+    "src/rental-external-integrations-main.ts"
   ]
 }
