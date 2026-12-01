@@ -59,6 +59,8 @@ export default defineConfig(({ mode }) => {
       "@rental-os/platform-core-host/core-package-source-protocol",
       "@rental-os/crm-core/contracts", "@rental-os/crm-core/timeline-contracts", "@rental-os/platform-contracts",
       "@rental-os/platform-contracts/automation", "@rental-os/platform-contracts/commerce",
+      "@rental-os/platform-contracts/service-identities", "@rental-os/platform-contracts/federation",
+      "@rental-os/platform-contracts/external-webhooks", "@rental-os/platform-contracts/connectors",
       "@rental-os/platform-contracts/rich-text", "@rental-os/platform-contracts/subscription"
     ] },
     server: { port, proxy: { "/api": { target: apiProxyTarget(env), changeOrigin: true } } }
