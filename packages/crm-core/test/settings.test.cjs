@@ -575,6 +575,109 @@ async function run() {
     }
   });
 
+  await check('客户共享按成员分配修订生效，写入仍限本人，原授权收据可核对', async () => {
+    const folder = path.dirname(build.exported('@rental-os/crm-core', true));
+    const { createCrmCustomerAccessService } = build.load(path.join(folder, 'customer-access-service.js'));
+    const { createCrmCustomerAuthority } = build.load(path.join(folder, 'customer-platform.js'));
+    const { MysqlCrmCustomerRepository } = build.load(path.join(folder, 'customer-mysql.js'));
+    const { CrmCustomerService } = load('@rental-os/crm-core');
+    const card = { id: 'customer-a', tenantId: alice.tenantId, partyId: 'party-a', kind: 'organization', ownerId: alice.subjectId,
+      name: 'Original', sourceId: 'manual', lifecycle: 'prospect', region: '', industry: '', tags: [], archived: false, revision: 1,
+      createdAt: fixedTime, updatedAt: fixedTime, createdBy: alice.subjectId, updatedBy: alice.subjectId };
+    const member = who => ({ id: who.subjectId, tenantId: who.tenantId, displayName: who.subjectId, isActive: true,
+      isPlatformAdmin: who === alice, dataScope: 'all', permissions: ['crm:customer:read', 'crm:customer:update',
+        ...(who === alice ? ['crm:access:manage'] : [])] });
+    const users = new Map([alice, bob, carol].map(who => [who.subjectId, member(who)]));
+    let records = { grant: undefined, originals: new Map(), audit: [] }, assignment = 4;
+    let beforeRelease = () => {};
+    const database = {
+      async $transaction(work) {
+        const draft = clone(records);
+        let foundRows = [];
+        const tx = {
+          async $queryRaw(parts, ...args) {
+            const sql = Array.isArray(parts) ? parts.join('?') : parts.sql;
+            const values = Array.isArray(parts) ? args : parts.values;
+            const row = { value: card, ownerId: card.ownerId };
+            if (sql.includes('FROM crm_customers c')) {
+              const [tenantId] = values;
+              const visible = tenantId === card.tenantId && (sql.includes('AND TRUE') || values.includes(card.ownerId)
+                || sql.includes('m.revision=share.assignment_revision') && values.includes(bob.subjectId)
+                  && draft.grant?.enabled && draft.grant.assignmentRevision === assignment);
+              if (sql.includes('COUNT(*)')) { assert.equal(visible, Boolean(foundRows.length)); return [{ count: visible ? 1 : 0 }]; }
+              foundRows = visible ? [row] : [];
+              beforeRelease();
+              return foundRows;
+            }
+            if (sql.includes('FROM crm_customers')) return values[0] === card.tenantId && values[1] === card.id && values[2] === card.ownerId ? [row] : [];
+            if (sql.includes('FROM crm_customer_share_operations')) return [draft.originals.get(values[1])].filter(Boolean);
+            if (sql.includes('FROM crm_customer_shares')) return [draft.grant].filter(Boolean);
+            if (sql.includes('SELECT revision FROM platform_member_core_assignments'))
+              return values[0] === card.tenantId && values[2] === bob.subjectId && assignment ? [{ revision: assignment }] : [];
+            if (sql.includes('SELECT u.id')) return [{ id: bob.subjectId }, { id: carol.subjectId }];
+            if (sql.includes('FROM crm_customer_operations')) return [];
+            throw Error('Unexpected share query ' + sql);
+          },
+          async $executeRaw(parts, ...values) {
+            const sql = parts.join('?');
+            if (sql.includes('INSERT INTO crm_customer_share_operations')) {
+              draft.originals.set(values[1], { actorId: values[4], fingerprint: values[5], result: JSON.parse(values[6]) });
+            } else if (sql.includes('INSERT INTO crm_customer_shares')) {
+              draft.grant = { ownerId: values[3], assignmentRevision: values[4], enabled: values[5], revision: values[6] };
+            } else if (sql.includes('UPDATE crm_customer_shares')) {
+              draft.grant = { ownerId: values[1], assignmentRevision: values[2], enabled: values[0], revision: values[3] };
+            } else throw Error('Unexpected share write');
+            return 1;
+          },
+          draft
+        };
+        const result = await work(tx);
+        records = draft;
+        return result;
+      }
+    };
+    const authority = createCrmCustomerAuthority({
+      principals: { lock: async (_tx, who) => ({ revalidate: async () => users.get(who.subjectId) }) },
+      access: { requireMember: async () => {}, requireBusinessAdmission: async () => {}, binding: async (_tx, scope) =>
+        ({ ...scope, bindingId: 'binding', revision: 1, dataVersion: api.CRM_DATA_VERSION }) },
+      audit: { recordCoreBusinessReceipt: async () => {} }
+    });
+    const access = createCrmCustomerAccessService({ database, users: { findUserById: async id => users.get(id) },
+      audit: { recordCoreBusinessReceipt: async (tx, value) => { tx.draft.audit.push(value); } },
+      authorize: (tx, principal, action) => authority.authorize(tx, { principal, purpose: 'business', action, mutation: action === 'update' }, 'access')
+    });
+    const customers = new CrmCustomerService({ run: (request, work) => database.$transaction(async tx => {
+      const lease = await authority.authorize(tx, request);
+      const result = await work(new MysqlCrmCustomerRepository(tx, request.principal.tenantId, async () => {}), lease);
+      await lease.revalidate();
+      return result;
+    }) });
+    const grant = { memberId: bob.subjectId, enabled: true, expectedRevision: 0, operationId: 'grant-1' };
+    await assert.rejects(customers.read(bob, card.id), errorCode('not_found'));
+    await assert.rejects(access.set(bob, card.id, grant), errorCode('denied'));
+    assert.deepEqual((await access.candidates(alice, card.id, {})).rows, [{ memberId: bob.subjectId, displayName: bob.subjectId }]);
+    await assert.rejects(access.set(alice, card.id, { ...grant, memberId: carol.subjectId }), errorCode('denied'));
+    const original = await access.set(alice, card.id, grant);
+    assert.deepEqual(await access.set(alice, card.id, grant), original);
+    assert.deepEqual(await access.receipt(alice, card.id, grant.operationId), { status: 'recorded', receipt: original });
+    assert.equal((await customers.list(bob, {})).total, 1);
+    assert.equal((await customers.read(bob, card.id)).id, card.id);
+    assert.equal((await customers.list(carol, {})).total, 0);
+    const { name, sourceId, lifecycle, region, industry, tags } = card;
+    await assert.rejects(customers.update(bob, card.id, { name, sourceId, lifecycle, region, industry, tags,
+      expectedRevision: 1, operationId: 'shared-write' }), errorCode('not_found'));
+    ++assignment;
+    await assert.rejects(customers.read(bob, card.id), errorCode('not_found'));
+    users.get(bob.subjectId).permissions.push('crm:customer:read-tenant');
+    beforeRelease = () => { users.get(bob.subjectId).permissions.pop(); };
+    await assert.rejects(customers.read(bob, card.id), errorCode('denied'));
+    beforeRelease = () => {};
+    await access.set(alice, card.id, { ...grant, operationId: 'regrant', expectedRevision: 1 });
+    await access.set(alice, card.id, { ...grant, operationId: 'revoke', expectedRevision: 2, enabled: false });
+    assert.equal(records.audit.length, 3);
+    await assert.rejects(customers.read(bob, card.id), errorCode('not_found'));
+  });
+
   await check('HTTP 政策与 OpenAPI 同源；仅 operator/明确权限/原收据路径', async () => {
     const contribution = http.createCrmHttpContribution(), specification = openapi.createCrmOpenApi();
     const registered = cc.registerCoreHttpRoutes([{ manifest, contribution }]);
@@ -640,6 +743,8 @@ async function run() {
       assert(tables.includes('crm_contact_point_operations'));
       assert(tables.includes('crm_attachment_bindings'));
       assert(tables.includes('crm_attachment_detach_operations'));
+      assert(tables.includes('crm_customer_shares'));
+      assert(tables.includes('crm_customer_share_operations'));
     }
   });
   await check('标准包声明、迁移摘要与内存归档闭合；私有资料不入包', async () => {

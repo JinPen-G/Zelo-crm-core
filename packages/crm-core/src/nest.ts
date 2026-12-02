@@ -7,6 +7,7 @@ import { CrmError } from "./contracts";
 import { CRM_HTTP, CRM_HTTP_BASE } from "./http";
 import { CrmSettingsService } from "./service";
 import { CrmCustomerService } from "./customer-service";
+import type { CrmCustomerAccessService } from "./customer-access-service";
 import { CrmContactService } from "./contact-service";
 import { CrmContactPointService } from "./contact-point-service";
 import { CrmTimelineService } from "./timeline-service";
@@ -18,8 +19,10 @@ export interface CrmPrincipalAccessor { current(): CorePrincipal }
 export interface CrmHttpApplication { service: CrmSettingsService; customers: CrmCustomerService; contacts?: CrmContactService;
   contactPoints?: CrmContactPointService;
   attachments?: CrmAttachmentRuntime;
+  customerAccess?: CrmCustomerAccessService;
   timeline: Pick<CrmTimelineService<never>, "list" | "recordService" | "createFollowUp" | "receipt">; principals: CrmPrincipalAccessor }
 const principalToken = Symbol("crm.principal"), applicationToken = Symbol("crm.application"), attachmentToken = Symbol("crm.attachments");
+const customerAccessToken = Symbol("crm.customerAccess");
 @Controller(CRM_HTTP_BASE)
 export class CrmController {
   constructor(@Inject(CrmSettingsService) private readonly service: CrmSettingsService,
@@ -28,7 +31,31 @@ export class CrmController {
     @Inject(CrmTimelineService) private readonly timelineService: CrmHttpApplication["timeline"],
     @Inject(principalToken) private readonly principals: CrmPrincipalAccessor,
     @Inject(CrmContactPointService) private readonly contactPoints: CrmContactPointService | null = null,
-    @Inject(attachmentToken) private readonly attachments: CrmAttachmentRuntime | null = null) {}
+    @Inject(attachmentToken) private readonly attachments: CrmAttachmentRuntime | null = null,
+    @Inject(customerAccessToken) private readonly customerAccess: CrmCustomerAccessService | null = null) {}
+  private accessRuntime() {
+    if (!this.customerAccess) throw new ServiceUnavailableException("当前宿主未装配客户授权");
+    return this.customerAccess;
+  }
+  @Post(CRM_HTTP.customerShareCandidates.path) @HttpCode(200)
+  customerShareCandidates(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.accessRuntime().candidates(who, CRM_HTTP.customerShareCandidates.params.parse(params).customerId, body));
+  }
+  @Post(CRM_HTTP.customerShareList.path) @HttpCode(200)
+  customerShareList(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.accessRuntime().list(who, CRM_HTTP.customerShareList.params.parse(params).customerId, body));
+  }
+  @Post(CRM_HTTP.customerShareSet.path) @HttpCode(200)
+  customerShareSet(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.accessRuntime().set(who, CRM_HTTP.customerShareSet.params.parse(params).customerId, body));
+  }
+  @Get(CRM_HTTP.customerShareReceipt.path)
+  customerShareReceipt(@Param() params: unknown) {
+    return this.invoke(who => {
+      const { customerId, operationId } = CRM_HTTP.customerShareReceipt.params.parse(params);
+      return this.accessRuntime().receipt(who, customerId, operationId);
+    });
+  }
   @Get(CRM_HTTP.settings.path)
   settings() { return this.invoke(who => this.service.read(who)); }
   @Post(CRM_HTTP.updateSettings.path) @HttpCode(200)
@@ -194,12 +221,14 @@ export class CrmController {
 @Module({})
 export class CrmHttpModule {
   static register(service: CrmSettingsService, principals: CrmPrincipalAccessor, customers: CrmCustomerService,
-    timeline: CrmHttpApplication["timeline"], contacts?: CrmContactService, contactPoints?: CrmContactPointService, attachments?: CrmAttachmentRuntime): DynamicModule {
+    timeline: CrmHttpApplication["timeline"], contacts?: CrmContactService, contactPoints?: CrmContactPointService, attachments?: CrmAttachmentRuntime,
+    customerAccess?: CrmCustomerAccessService): DynamicModule {
     return { module: CrmHttpModule, controllers: [CrmController], providers: [
       { provide: CrmSettingsService, useValue: service }, { provide: principalToken, useValue: principals },
       { provide: CrmCustomerService, useValue: customers }, { provide: CrmTimelineService, useValue: timeline },
       { provide: CrmContactService, useValue: contacts ?? null },
-      { provide: CrmContactPointService, useValue: contactPoints ?? null }, { provide: attachmentToken, useValue: attachments ?? null }
+      { provide: CrmContactPointService, useValue: contactPoints ?? null }, { provide: attachmentToken, useValue: attachments ?? null },
+      { provide: customerAccessToken, useValue: customerAccess ?? null }
     ] };
   }
   static registerFactory(options: { imports?: ModuleMetadata["imports"] } & Pick<FactoryProvider<CrmHttpApplication>, "inject" | "useFactory">): DynamicModule {
@@ -210,6 +239,7 @@ export class CrmHttpModule {
       { provide: CrmContactService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.contacts ?? null },
       { provide: CrmContactPointService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.contactPoints ?? null },
       { provide: attachmentToken, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.attachments ?? null },
+      { provide: customerAccessToken, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.customerAccess ?? null },
       { provide: CrmTimelineService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.timeline },
       { provide: principalToken, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.principals }
     ] };

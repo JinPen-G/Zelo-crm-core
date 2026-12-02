@@ -14,6 +14,7 @@ import { CRM_CORE_ID, CRM_CORE_VERSION, CrmConfigurationSchema, CrmCurrencySchem
 import { crmCustomerPages } from "./customers";
 import { crmContactPage } from "./contacts";
 import { crmContactPointPages } from "./contact-points";
+import { CrmCustomerAccessPage, customerAccessPermissions } from "./customer-access";
 import { crmTimelinePages } from "./timeline";
 
 const manage = [{ resource: "settings", action: "manage" }];
@@ -235,6 +236,9 @@ export function createCrmAdmin(): CoreAdminContribution<ComponentType> {
   return { coreId: CRM_CORE_ID, implementationVersion: CRM_CORE_VERSION, pages: [
     { id: "settings", path: "/settings", title: { default: "CRM 设置", translations: { "en-US": "CRM settings" } },
       purpose: "configuration", menu: { order: 10 }, permissions: [], component: CrmSetupPage },
-    ...crmCustomerPages(), crmContactPage(), ...crmContactPointPages(), ...crmTimelinePages()
+    ...crmCustomerPages(),
+    { id: "customer-access", path: "/customers/:customerId/access", title: { default: "客户共享", translations: { "en-US": "Customer sharing" } },
+      permissions: customerAccessPermissions, component: CrmCustomerAccessPage },
+    crmContactPage(), ...crmContactPointPages(), ...crmTimelinePages()
   ] };
 }

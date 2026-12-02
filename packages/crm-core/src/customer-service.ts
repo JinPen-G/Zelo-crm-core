@@ -17,11 +17,17 @@ export class CrmCustomerService {
 
   list(principal: CorePrincipal, input: unknown): Promise<CrmCustomerPage> {
     const query = CrmCustomerQuerySchema.parse(input);
-    return this.run(principal, "read", false, (store, access) => store.list(query, access.userId));
+    return this.run(principal, "read", false, (store, access) => store.list(query, access.userId, access.profileRead));
   }
   read(principal: CorePrincipal, id: string): Promise<CrmCustomer> {
     CrmIdSchema.parse(id);
-    return this.run(principal, "read", false, async (store, access) => this.own(await store.customer(id, access.userId), access));
+    return this.run(principal, "read", false, async (store, access) => {
+      const visible = access.profileRead && store.visibleCustomer
+        ? await store.visibleCustomer(id, access.userId, access.profileRead) : await store.customer(id, access.userId);
+      if (!visible || visible.id !== id || visible.tenantId !== access.tenantId)
+        throw new CrmError("not_found", "客户不存在或不在当前可读范围");
+      return access.profileRead && store.visibleCustomer ? CrmCustomerSchema.parse(visible) : this.own(visible, access);
+    });
   }
   create(principal: CorePrincipal, input: unknown): Promise<CrmCustomerReceipt> {
     const command = CreateCrmCustomerSchema.parse(input);

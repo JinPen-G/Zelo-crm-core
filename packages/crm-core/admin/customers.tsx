@@ -8,6 +8,7 @@ import { FormSection } from "@rental-os/platform-admin/ui";
 import { useAdminSession } from "@rental-os/platform-admin/runtime";
 import { clearSettingsReference, readSettingsReference, retainSettingsReference } from "@rental-os/platform-admin/forms";
 import { contactPointPermissions } from "./contact-points";
+import { customerAccessPermissions } from "./customer-access";
 import { CRM_CORE_ID, CreateCrmCustomerSchema, CrmCustomerOptionsSchema, CrmCustomerPageSchema,
   CrmCustomerReceiptLookupSchema, CrmCustomerReceiptSchema, CrmCustomerSchema, CrmIdSchema,
   UpdateCrmCustomerSchema, type CrmCustomer, type CrmCustomerReceipt } from "@rental-os/crm-core/contracts";
@@ -33,7 +34,7 @@ export function CrmCustomersPage() {
   const query = useQuery({ queryKey: key, queryFn: async ({ signal }) => CrmCustomerPageSchema.parse(await request("/customers/query", {
     method: "post", data: { offset, limit, search: search.trim() || undefined, kind }, signal, retryAuthentication: false
   })), retry: false, meta: { liveRefresh: false } });
-  return <CorePage summary={text("本人负责的客户", "Customers you own")} actions={[
+  return <CorePage summary={text("当前获权的客户", "Customers you can access")} actions={[
     { id: "create", kind: "navigate", label: text("新建客户", "Create customer"), emphasis: "primary", permissions: permissions("create"), to: page("customer-create") }
   ]}>
     <CoreList<CrmCustomer> query={query} queryKey={key} rowKey="id"
@@ -88,12 +89,13 @@ function CustomerEditor({ customerId, tenantId, userId }: { customerId?: string;
     window.addEventListener("storage", changed); return () => window.removeEventListener("storage", changed); }, [journalKey]);
   const query = useQuery({ queryKey: [...queryKey, "customer", customerId], enabled: Boolean(customerId), queryFn: async ({ signal }) => {
     const value = CrmCustomerSchema.parse(await request(`/customers/${encodeURIComponent(customerId!)}`, { signal }));
-    if (value.id !== customerId || value.tenantId !== tenantId || value.ownerId !== userId) throw new Error("CRM customer scope mismatch");
+    if (value.id !== customerId || value.tenantId !== tenantId) throw new Error("CRM customer scope mismatch");
     return value;
   }, retry: false, refetchOnWindowFocus: false, meta: { liveRefresh: false } });
   const options = useQuery({ queryKey: [...queryKey, "customer-options"], queryFn: async ({ signal }) =>
     CrmCustomerOptionsSchema.parse(await request("/customer-options", { signal })), retry: false, meta: { liveRefresh: false } });
-  const canSave = host.canAccess(CRM_CORE_ID, permissions(customerId ? "update" : "create"));
+  const own = query.data?.ownerId === userId;
+  const canSave = (!customerId || own) && host.canAccess(CRM_CORE_ID, permissions(customerId ? "update" : "create"));
   const blocked = !canSave || journal.blocked || Boolean(journal.pending) || reconciling || Boolean(receipt && !customerId)
     || options.isPending || options.isFetching || Boolean(options.error) || Boolean(customerId && (query.isPending || query.isFetching || query.error || !query.data || query.data.archived));
   const clear = (reference: Reference) => { clearSettingsReference(storage(), journalKey, reference); setJournal({ pending: null, blocked: false }); };
@@ -142,16 +144,19 @@ function CustomerEditor({ customerId, tenantId, userId }: { customerId?: string;
     finally { if (active.current) setReconciling(false); }
   };
   const actions: CoreAdminPageAction<Values>[] = [{ id: "back", kind: "navigate", label: text("客户列表", "Customer list"), to: page("customers") }];
-  if (customerId) actions.push({ id: "timeline", kind: "navigate", label: text("服务记录与跟进", "Services and follow-ups"),
+  if (customerId && own && !query.error) actions.push({ id: "timeline", kind: "navigate", label: text("服务记录与跟进", "Services and follow-ups"),
     permissions: [{ resource: "customer", action: "read" }, { resource: "activity", action: "read" }, { resource: "task", action: "read" }],
     to: page("customer-timeline", customerId) });
-  if (customerId && query.data?.kind === "organization" && !query.error)
+  if (customerId && own && query.data?.kind === "organization" && !query.error)
     actions.push({ id: "contacts", kind: "navigate", label: text("企业联系人", "Contacts"),
       permissions: [{ resource: "customer", action: "read" }, { resource: "contact", action: "read" }],
       to: page("customer-contacts", customerId) });
-  if (customerId && query.data && !query.error)
+  if (customerId && own && query.data && !query.error)
     actions.push({ id: "contact-points", kind: "navigate", label: text("联系方式与偏好", "Contact points and preferences"),
       permissions: contactPointPermissions(false), to: page("customer-contact-points", customerId) });
+  if (customerId && query.data && !query.error)
+    actions.push({ id: "sharing", kind: "navigate", label: text("客户共享", "Customer sharing"),
+      permissions: customerAccessPermissions, to: page("customer-access", customerId) });
   if (journal.pending) actions.push({ id: "reconcile", kind: "command", intent: "review", emphasis: "primary", label: text("核对原操作", "Read original operation"), execute: reconcile, disabled: reconciling });
   else if (receipt && !customerId) actions.push({ id: "created", kind: "open", label: text("查看已创建客户", "View created customer"), emphasis: "primary", open: () => navigate(receipt.customerId) });
   else if (canSave) actions.push({ id: "save", kind: "save", emphasis: "primary", label: text("保存客户", "Save customer"), form, onSave: editor.submit, disabled: blocked || editor.busy });

@@ -14,6 +14,7 @@ import type { CrmStoredReceipt } from "./ports";
 import { createCrmServer } from "./server";
 import { CrmSettingsService } from "./service";
 import { CrmCustomerService } from "./customer-service";
+import { createCrmCustomerAccessService, type CrmCustomerAccessService } from "./customer-access-service";
 import { CrmContactService } from "./contact-service";
 import { CrmContactPointService } from "./contact-point-service";
 import { createMysqlCrmContactPointExecution } from "./contact-point-mysql";
@@ -31,6 +32,7 @@ import type { CoreServerContribution } from "@rental-os/core-contracts";
 import type { CollaborationObjectParticipant } from "@rental-os/core-contracts/collaboration";
 
 export interface CrmPlatformHost<Tx extends PlatformCoreTransaction> {
+  customerAccess: CrmCustomerAccessService;
   service: CrmSettingsService; customers: CrmCustomerService; contacts: CrmContactService; contactPoints: CrmContactPointService; timeline: CrmTimelineService<Tx>;
   collaborationObjects: CollaborationObjectParticipant<Tx>; principals: PlatformPrincipalAuthority<Tx>; server: CoreServerContribution;
   serviceReads: ReturnType<typeof createCrmTimelineAuthority<Tx>>["serviceReads"];
@@ -136,6 +138,12 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
   }, { isolationLevel: "ReadCommitted" });
   const customerAuthority = createCrmCustomerAuthority({ principals, access, audit: input.audit });
   const customers = new CrmCustomerService(createMysqlCrmCustomerExecution(input.database, customerAuthority));
+  const customerAccess = createCrmCustomerAccessService({
+    database: input.database, users: input.users, audit: input.audit,
+    authorize: (tx, principal, action) => customerAuthority.authorize(tx, {
+      principal, action, purpose: "business", mutation: action === "update"
+    }, "access")
+  });
   const contacts = new CrmContactService(createMysqlCrmContactExecution(input.database, {
     authorize: (tx, request) => customerAuthority.authorize(tx, request, "contact"),
     audit: (tx, tenantId, { actorId, fingerprint, result }) => input.audit.recordCoreBusinessReceipt(tx, {
@@ -155,7 +163,7 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
       operationId: result.operationId, revision: result.revision, fingerprint, state: result.action
     })
   }));
-  return { service: new CrmSettingsService(execution), customers, contacts, contactPoints, timeline, collaborationObjects: timelineAuthority.objects,
+  return { service: new CrmSettingsService(execution), customers, customerAccess, contacts, contactPoints, timeline, collaborationObjects: timelineAuthority.objects,
     async authorizeAttachment(tx, principal, scope, action) {
       if (scope.objectType !== "customer") throw new CrmError("denied", "该业务对象尚未接入附件");
       const lease = await customerAuthority.authorize(tx, { principal, action: "read", purpose: "business", mutation: false },

@@ -1,11 +1,25 @@
 /** 客户自有持久化：当前授权、本人范围、Party/Customer、原操作和审计使用同一事务。 */
 import type { CoreHostSqlClient, CoreHostSqlTransaction } from "@rental-os/core-host/mysql";
+import { sqltag as sql } from "@prisma/client/runtime/library";
 import { z } from "zod";
 import { CrmError, CrmIdSchema, CrmSourceSchema } from "./contracts";
 import { CrmCustomerSchema, CrmPartySchema, CrmCustomerReceiptSchema,
   type CrmCustomer, type CrmParty, type CrmCustomerQuery } from "./customer-contracts";
 import type { CrmCustomerAccess, CrmCustomerExecution, CrmCustomerExecutionRequest,
-  CrmCustomerRepository, CrmStoredCustomerReceipt } from "./customer-ports";
+  CrmCustomerProfileRead, CrmCustomerRepository, CrmStoredCustomerReceipt } from "./customer-ports";
+
+function profilePredicate(userId: string, mode?: CrmCustomerProfileRead) {
+  if (mode === "tenant") return sql`TRUE`;
+  if (mode !== "shared") return sql`c.owner_id=${userId}`;
+  // 公共主体租约持有租户父锁，CRM 授权写入和客户更新也经过同一父锁。
+  return sql`(c.owner_id=${userId} OR (c.archived=FALSE AND EXISTS (
+    SELECT 1 FROM crm_customer_shares share
+    INNER JOIN platform_member_core_assignments m ON m.tenant_id=share.tenant_id AND m.user_id=share.member_id
+      AND m.core_id='crm' AND m.state='assigned' AND m.revision=share.assignment_revision
+    WHERE share.tenant_id=c.tenant_id AND share.customer_id=c.id AND share.owner_id=c.owner_id
+      AND share.member_id=${userId} AND share.enabled=TRUE
+  )))`;
+}
 
 const json = (value: unknown): unknown => typeof value === "string" ? JSON.parse(value) : value;
 export interface CrmCustomerMysqlAuthority<Tx extends CoreHostSqlTransaction> {
@@ -16,17 +30,21 @@ export class MysqlCrmCustomerRepository<Tx extends CoreHostSqlTransaction> imple
   constructor(readonly tx: Tx, readonly tenantId: string, private readonly audit: (receipt: CrmStoredCustomerReceipt) => Promise<void>) {
     CrmIdSchema.parse(tenantId);
   }
-  async list(query: CrmCustomerQuery, ownerId: string) {
+  async list(query: CrmCustomerQuery, ownerId: string, profileRead?: CrmCustomerProfileRead) {
     const search = query.search ?? "", kind = query.kind ?? null, lifecycle = query.lifecycle ?? null;
-    const rows = await this.tx.$queryRaw<Array<{ value: unknown }>>`SELECT value FROM crm_customers
-      WHERE tenant_id=${this.tenantId} AND owner_id=${ownerId} AND archived=FALSE
-        AND (${kind} IS NULL OR kind=${kind}) AND (${lifecycle} IS NULL OR lifecycle=${lifecycle})
-        AND (${search}='' OR LOCATE(${search},name)>0) ORDER BY id LIMIT ${query.limit} OFFSET ${query.offset}`;
-    const counts = await this.tx.$queryRaw<Array<{ count: bigint | number }>>`SELECT COUNT(*) AS count FROM crm_customers
-      WHERE tenant_id=${this.tenantId} AND owner_id=${ownerId} AND archived=FALSE
+    const authorized = profilePredicate(ownerId, profileRead);
+    const criteria = sql`FROM crm_customers c WHERE c.tenant_id=${this.tenantId} AND ${authorized} AND c.archived=FALSE
         AND (${kind} IS NULL OR kind=${kind}) AND (${lifecycle} IS NULL OR lifecycle=${lifecycle})
         AND (${search}='' OR LOCATE(${search},name)>0)`;
-    return { rows: rows.map(row => this.customerValue(row.value, ownerId)), total: Number(counts[0].count) };
+    const rows = await this.tx.$queryRaw<Array<{ value: unknown; ownerId: string }>>(sql`SELECT value,owner_id AS ownerId
+      ${criteria} ORDER BY id LIMIT ${query.limit} OFFSET ${query.offset}`);
+    const counts = await this.tx.$queryRaw<Array<{ count: bigint | number }>>(sql`SELECT COUNT(*) AS count ${criteria}`);
+    return { rows: rows.map(row => this.customerValue(row.value, profileRead ? row.ownerId : ownerId)), total: Number(counts[0].count) };
+  }
+  async visibleCustomer(id: string, userId: string, profileRead: CrmCustomerProfileRead) {
+    const rows = await this.tx.$queryRaw<Array<{ value: unknown; ownerId: string }>>(sql`SELECT value,owner_id AS ownerId FROM crm_customers c
+      WHERE c.tenant_id=${this.tenantId} AND c.id=${id} AND ${profilePredicate(userId, profileRead)} FOR UPDATE`);
+    return rows[0] ? this.customerValue(rows[0].value, rows[0].ownerId) : undefined;
   }
   async customer(id: string, ownerId: string): Promise<CrmCustomer | undefined> {
     const rows = await this.tx.$queryRaw<Array<{ value: unknown }>>`SELECT value FROM crm_customers

@@ -3,26 +3,35 @@ import { isCoreVersionSupported, MemberCoreAssignmentSchema, type CoreBinding } 
 import { PlatformCoreAccess, type PlatformCoreBusinessAudit, type PlatformCoreTransaction } from "@rental-os/platform-core-host";
 import { PlatformPrincipalAuthority } from "@rental-os/platform-server/principal";
 import { hasEffectivePermission } from "@rental-os/platform-server/permission-match";
-import { CRM_CORE_ID, CRM_DATA_READABLE, CRM_DATA_VERSION, CrmError } from "./contracts";
-import type { CrmCustomerAccess, CrmCustomerExecutionRequest, CrmStoredCustomerReceipt } from "./customer-ports";
+import { CRM_CORE_ID, CRM_DATA_READABLE, CrmError } from "./contracts";
+import type { CrmCustomerAccess, CrmCustomerExecutionRequest, CrmCustomerProfileRead, CrmStoredCustomerReceipt } from "./customer-ports";
+import type { SystemUserRow } from "@rental-os/platform-contracts";
 
 export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(input: {
   principals: PlatformPrincipalAuthority<Tx>; access: PlatformCoreAccess<Tx>; audit: PlatformCoreBusinessAudit<Tx>;
 }) {
   return {
     async authorize(transaction: Tx, request: CrmCustomerExecutionRequest,
-      resource: "customer" | "contact" | "contact-point" | "attachment" = "customer", additionalPermissions: readonly string[] = []):
+      resource: "customer" | "contact" | "contact-point" | "attachment" | "access" = "customer", additionalPermissions: readonly string[] = []):
     Promise<CrmCustomerAccess & { revalidate(): Promise<void> }> {
       if (!["read", "create", "update"].includes(request.action) || request.mutation !== (request.action !== "read")
         || !["business", "original_receipt"].includes(request.purpose) || request.purpose === "original_receipt" && request.action !== "read")
         throw new CrmError("denied", "CRM 客户操作不符合已登记动作");
       const lease = await input.principals.lock(transaction, request.principal, request.principal.tenantId);
-      const permissions = ["crm:customer:read", `crm:${resource}:${request.action}`, `crm:${resource}:read`, ...additionalPermissions];
+      const permissions = ["crm:customer:read", ...(resource === "access" ? ["crm:access:manage"] :
+        [`crm:${resource}:${request.action}`, `crm:${resource}:read`]), ...additionalPermissions];
+      const canManageGrants = (user: SystemUserRow) => resource !== "access" || (user.permissions.includes("crm:access:manage")
+        && (user.isPlatformAdmin || user.dataScope === "all" && hasEffectivePermission(user.permissions, "system:user:manage")));
+      const profile = (user: SystemUserRow, binding: CoreBinding): CrmCustomerProfileRead | undefined => {
+        if ((resource !== "customer" && resource !== "access") || resource === "customer" && request.action !== "read" || request.purpose !== "business"
+          || !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.7" })) return;
+        return user.dataScope === "all" && user.permissions.includes("crm:customer:read-tenant") ? "tenant" : "shared";
+      };
       let original: CoreBinding | undefined;
       const verify = async (again: boolean) => {
         const user = await lease.revalidate();
         if (user.isSaasAdmin || !["own", "all"].includes(user.dataScope)
-          || permissions.some(permission => !hasEffectivePermission(user.permissions, permission)))
+          || !canManageGrants(user) || permissions.some(permission => !hasEffectivePermission(user.permissions, permission)))
           throw new CrmError("denied", "当前账号缺少客户操作权限或可用的本人数据范围");
         if (request.purpose === "business") {
           await input.access.requireMember(transaction, user, CRM_CORE_ID);
@@ -41,19 +50,22 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
         if (!binding || binding.container || !isCoreVersionSupported(binding.dataVersion, CRM_DATA_READABLE)
           || resource === "contact" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.4" })
           || resource === "contact-point" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.5" })
-          || resource === "attachment" && binding.dataVersion !== CRM_DATA_VERSION
+          || resource === "attachment" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.6" })
+          || resource === "access" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.7" })
           || again && (!original || original.bindingId !== binding.bindingId || original.revision !== binding.revision || original.dataVersion !== binding.dataVersion))
           throw new CrmError("denied", "CRM 原绑定已变化或数据版本不可读");
         original = binding;
         // 当前会话租约在Core校验后再次检查，时间到期不能因已持行锁而继续释放资料。
         const current = await lease.revalidate();
         if (current.isSaasAdmin || current.dataScope !== user.dataScope
-          || permissions.some(permission => !hasEffectivePermission(current.permissions, permission)))
+          || !canManageGrants(current) || permissions.some(permission => !hasEffectivePermission(current.permissions, permission)))
           throw new CrmError("denied", "CRM 客户授权已变化");
-        return current;
+        return { user: current, profileRead: profile(current, binding) };
       };
-      const user = await verify(false);
-      return { tenantId: user.tenantId, userId: user.id, scope: "own", revalidate: async () => { await verify(true); } };
+      const { user, profileRead } = await verify(false);
+      return { tenantId: user.tenantId, userId: user.id, scope: "own", profileRead, revalidate: async () => {
+        if ((await verify(true)).profileRead !== profileRead) throw new CrmError("denied", "客户资料范围已变化");
+      } };
     },
     audit(transaction: Tx, receipt: CrmStoredCustomerReceipt): Promise<void> {
       return input.audit.recordCoreBusinessReceipt(transaction, { tenantId: receipt.tenantId, userId: receipt.actorId,
