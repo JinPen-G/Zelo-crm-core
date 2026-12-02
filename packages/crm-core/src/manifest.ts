@@ -20,7 +20,8 @@ export const CRM_MIGRATIONS = [
   { id: "crm.v9-pipeline-publications", file: "migrations/009-pipeline-publications.sql", sha256: "58801b07298563668ad93838f832f28d8376d21911704f2669b38ea60e65b40f" },
   { id: "crm.v10-opportunities", file: "migrations/010-opportunities.sql", sha256: "1b39b803790d8d6854c0c11ba85f6750f26e6532a7ed67592aceeef4d7b86322" },
   { id: "crm.v11-opportunity-close-results", file: "migrations/011-opportunity-close-results.sql", sha256: "03735fdd86d869af09fa4041d6b107f8330a0c50cef6305e7c8466669d661459" },
-  { id: "crm.v12-opportunity-migration-preview", file: "migrations/012-opportunity-migration-preview.sql", sha256: "25238c43a93fe2d7fe95c5c74a2b98e82a97edb85a193f12c362cf08429be4d2" }
+  { id: "crm.v12-opportunity-migration-preview", file: "migrations/012-opportunity-migration-preview.sql", sha256: "25238c43a93fe2d7fe95c5c74a2b98e82a97edb85a193f12c362cf08429be4d2" },
+  { id: "crm.v13-opportunity-stakeholders", file: "migrations/013-opportunity-stakeholders.sql", sha256: "7abe589b96dc54d399bd672ca4c5ae7636d2565a9ccad526c731bfc18164bd1c" }
 ];
 const modules = ["contracts", "contract-values", "ports", "service", "server", "manifest", "http", "nest", "openapi", "mysql", "platform-host", "package", "metadata",
   "customer-contracts", "customer-ports", "customer-service", "customer-http", "customer-platform", "customer-mysql",
@@ -45,7 +46,7 @@ export function createCrmManifest(source: CoreManifest["source"]): CoreManifest 
     data: { version: CRM_DATA_VERSION, readable: CRM_DATA_READABLE, migrations: CRM_MIGRATIONS },
     requires: [],
     assets: ["package.json", "admin/customers.tsx", "admin/customer-access.tsx", "admin/contacts.tsx", "admin/contact-points.tsx",
-      "admin/timeline.tsx", "admin/pipeline-settings.tsx", "admin/opportunities.tsx", "admin/opportunity-resolution.tsx", "admin/opportunity-migration.tsx", ...modules.map(name => `dist/${name}.js`),
+      "admin/timeline.tsx", "admin/pipeline-settings.tsx", "admin/opportunities.tsx", "admin/opportunity-resolution.tsx", "admin/opportunity-migration.tsx", "admin/opportunity-stakeholders.tsx", ...modules.map(name => `dist/${name}.js`),
       ...["index", ...modules].map(name => `dist/${name}.d.ts`)]
   });
 }

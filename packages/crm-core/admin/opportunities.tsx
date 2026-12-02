@@ -9,6 +9,7 @@ import { CreateCrmOpportunitySchema, CrmOpportunityCreateOptionsSchema, CrmOppor
   CrmOpportunityReceiptLookupSchema, CrmOpportunityReceiptSchema, CrmOpportunityTimelineSchema, CrmOpportunityCloseHistorySchema,
   MoveCrmOpportunitySchema, UpdateCrmOpportunitySchema, CrmOpportunityMigrationPreviewSchema } from "@rental-os/crm-core/opportunity-contracts";
 import type { z } from "zod";
+import { OpportunityStakeholders } from "./opportunity-stakeholders";
 import { CrmOpportunityMigration } from "./opportunity-migration";
 import { CrmOpportunityResolution, type CrmResolutionDraft } from "./opportunity-resolution";
 
@@ -54,6 +55,9 @@ function Opportunities({ customerId, tenantId, userId }: { customerId: string; t
   const [move, setMove] = useState<{ detail: Detail; stageId?: string; reason: string }>();
   const [resolution, setResolution] = useState<CrmResolutionDraft>(), [closeBefore, setCloseBefore] = useState<number>();
   const [migration, setMigration] = useState<Detail>();
+  const [stakeholdersOpen, setStakeholdersOpen] = useState(false), [stakeholdersDirty, setStakeholdersDirty] = useState(false);
+  const stakeholderRead = [{ resource: "contact", action: "read" }, { resource: "contact-point", action: "read" }];
+  const canSeeStakeholders = host.canAccess(CRM_CORE_ID, stakeholderRead);
   const can = (action: "create" | "update" | "close" | "reopen" | "migrate") => host.canAccess(CRM_CORE_ID, [{ resource: "opportunity", action }]);
   const recordPath = selected ? `${base}/records/${encodeURIComponent(selected)}` : "";
   const list = useQuery({ queryKey: [...queryKey, "list", after], queryFn: async ({ signal }) =>
@@ -75,8 +79,10 @@ function Opportunities({ customerId, tenantId, userId }: { customerId: string; t
     return () => window.removeEventListener("storage", sync);
   }, [journalKey]);
   const clear = (reference: Reference) => { clearSettingsReference(storage(), journalKey, reference); setJournal(refreshJournal()); };
-  const select = (id: string) => { setSelected(id); setBefore(undefined); setCloseBefore(undefined); };
-  const run = async (work: () => Promise<void>) => {
+  const select = (id: string) => {
+    setSelected(id); setBefore(undefined); setCloseBefore(undefined); setStakeholdersOpen(false); setStakeholdersDirty(false);
+  };
+  const run = async (work: () => Promise<void>, propagate = false) => {
     setBusy(true); setError(undefined);
     try {
       if (!navigator.locks) throw Error("Browser lock unavailable");
@@ -84,14 +90,17 @@ function Opportunities({ customerId, tenantId, userId }: { customerId: string; t
         if (!lock) throw Error("Operation busy");
         await work();
       });
-    } catch (failure) { setError(rejected(failure) ?? "操作未确认，请检查输入或核对原操作。"); }
+    } catch (failure) {
+      setError(rejected(failure) ?? "操作未确认，请检查输入或核对原操作。");
+      if (propagate) throw failure;
+    }
     finally { setBusy(false); }
   };
   const confirmed = async (reference: Reference, id: string) => {
     clear(reference); setDraft(undefined); setMove(undefined); setResolution(undefined); setMigration(undefined); select(id);
     await client.invalidateQueries({ queryKey });
   };
-  const submit = (url: string, action: z.infer<typeof CrmOpportunityReceiptSchema>["action"], parse: (operationId: string) => unknown, id?: string) => run(async () => {
+  const submit = (url: string, action: z.infer<typeof CrmOpportunityReceiptSchema>["action"], parse: (operationId: string) => unknown, id?: string, propagate = false) => run(async () => {
     const pending = refreshJournal();
     if (pending.blocked || pending.pending) throw Error("Original operation pending");
     const reference = { operationId: crypto.randomUUID() }, data = parse(reference.operationId);
@@ -105,7 +114,7 @@ function Opportunities({ customerId, tenantId, userId }: { customerId: string; t
       if (rejected(failure)) clear(reference);
       throw failure;
     }
-  });
+  }, propagate);
   const reconcile = () => run(async () => {
     const reference = refreshJournal().pending;
     if (!reference) return;
@@ -128,7 +137,7 @@ function Opportunities({ customerId, tenantId, userId }: { customerId: string; t
         : { value: value.probability.trim() ? Number(value.probability) : NaN, reason: value.probabilityReason }
     }), record.id);
   };
-  const disabled = busy || journal.blocked || Boolean(journal.pending), editing = Boolean(draft || move || resolution || migration);
+  const disabled = busy || journal.blocked || Boolean(journal.pending), editing = Boolean(draft || move || resolution || migration || stakeholdersDirty);
   const allowedStages = move?.detail.pipeline.stages.filter((stage, i, all) => stage.id !== move.detail.opportunity.stageId
     && (move.detail.fields.redirectStage || i === all.findIndex(item => item.id === move.detail.opportunity.stageId) + 1)) ?? [];
   const beginCreate = (value: Options) => setDraft({ kind: "create", options: value, title: "", date: "", amount: "", currency: value.defaultCurrency,
@@ -175,6 +184,14 @@ function Opportunities({ customerId, tenantId, userId }: { customerId: string; t
         </>}
         {displayed.status !== "open" && can("reopen") && <Button disabled={disabled || editing || detail.isFetching}
           onClick={() => setResolution({ kind: "reopen", detail: selectedDetail })}>重开商机</Button>}
+        {canSeeStakeholders && <Button disabled={disabled || editing} onClick={() => setStakeholdersOpen(!stakeholdersOpen)}>
+          {stakeholdersOpen ? "收起采购参与人" : "采购参与人"}
+        </Button>}
+        {stakeholdersOpen && canSeeStakeholders && <OpportunityStakeholders key={displayed.id} customerId={customerId}
+          opportunityId={displayed.id} recordPath={recordPath} onEditing={setStakeholdersDirty}
+          canEdit={displayed.status === "open" && host.canAccess(CRM_CORE_ID, [{ resource: "opportunity", action: "stakeholder-edit" }])}
+          disabled={disabled || Boolean(draft || move || resolution || migration)}
+          submit={(action, parse, propagate) => submit(`${recordPath}/stakeholders/change`, action, parse, displayed.id, propagate)} />}
         <h3>阶段记录</h3>
         <ul>{timeline.data?.entries.map(event => <li key={event.revision}>{new Date(event.at).toLocaleString()} · v{event.pipelineVersion} ·
           {" "}{event.stageName ?? event.stageId}{event.reopenedCloseId ? " · 重开" : event.previousPipelineVersion !== undefined

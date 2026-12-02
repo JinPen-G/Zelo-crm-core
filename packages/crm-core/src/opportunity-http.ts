@@ -5,7 +5,8 @@ import {
   CrmOpportunityDetailSchema, CrmOpportunityListQuerySchema, CrmOpportunityListSchema, CrmOpportunityReceiptLookupSchema,
   CrmOpportunityReceiptSchema, CrmOpportunityTimelineQuerySchema, CrmOpportunityTimelineSchema,
   CloseCrmOpportunitySchema, ReopenCrmOpportunitySchema, CrmOpportunityCloseHistorySchema,
-  CrmOpportunityMigrationPreviewSchema, PreviewCrmOpportunityMigrationSchema, MigrateCrmOpportunitySchema
+  CrmOpportunityMigrationPreviewSchema, PreviewCrmOpportunityMigrationSchema, MigrateCrmOpportunitySchema,
+  CrmOpportunityStakeholdersSchema, ChangeCrmOpportunityStakeholderSchema
 } from "./opportunity-contracts";
 
 const customer = z.object({ customerId: CrmIdSchema }).strict();
@@ -29,6 +30,10 @@ export const CRM_OPPORTUNITY_HTTP = {
     summary: "按修订编辑在途商机", body: UpdateCrmOpportunitySchema, response: CrmOpportunityReceiptSchema },
   opportunityMove: { ...write, path: `${base}/records/:opportunityId/move`, params: opportunity,
     summary: "验证条件后推进或调整商机阶段", body: MoveCrmOpportunitySchema, response: CrmOpportunityReceiptSchema },
+  opportunityStakeholders: { ...read, method: "GET", path: `${base}/records/:opportunityId/stakeholders`, params: opportunity,
+    summary: "读取商机采购参与人与当前获权的关联联系方式", response: CrmOpportunityStakeholdersSchema },
+  opportunityStakeholderChange: { ...write, permission: "stakeholder-edit", path: `${base}/records/:opportunityId/stakeholders/change`, params: opportunity,
+    summary: "按商机修订保存或移除参与关系及联系点", body: ChangeCrmOpportunityStakeholderSchema, response: CrmOpportunityReceiptSchema },
   opportunityMigrationPreview: { ...write, permission: "migrate", path: `${base}/records/:opportunityId/migration-preview`, params: opportunity,
     summary: "预览本笔商机的流程版本迁移及进入条件", body: PreviewCrmOpportunityMigrationSchema, response: CrmOpportunityMigrationPreviewSchema },
   opportunityMigrate: { ...write, permission: "migrate", path: `${base}/records/:opportunityId/migrate`, params: opportunity,

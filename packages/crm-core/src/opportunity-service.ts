@@ -11,8 +11,12 @@ import {
   type CrmOpportunityMigrationSelection,
   CrmOpportunityListQuerySchema, CrmOpportunityTimelineQuerySchema, CrmOpportunityRecordSchema,
   type CrmOpportunityRecord, type CrmOpportunityAccessFields, type CrmOpportunityReceipt, type CrmOpportunityStageEvent,
-  type CrmOpportunityCloseRecord
+  type CrmOpportunityCloseRecord, type CrmOpportunityStakeholder,
+  ChangeCrmOpportunityStakeholderSchema, CrmOpportunityStakeholdersSchema
 } from "./opportunity-contracts";
+import type { CrmCustomer } from "./customer-contracts";
+import type { CrmContact } from "./contact-contracts";
+import type { CrmContactPoint } from "./contact-point-contracts";
 import type { CrmCustomerExecutionRequest } from "./customer-ports";
 
 export type CrmOpportunityFieldAccess = CrmOpportunityAccessFields;
@@ -30,6 +34,12 @@ export interface CrmOpportunityUnit {
   saveClose(value: CrmOpportunityCloseRecord): Promise<void>;
   readClose(opportunityId: string, closeId: string): Promise<CrmOpportunityCloseRecord | undefined>;
   closeHistory(opportunityId: string, before: number | undefined, limit: number): Promise<CrmOpportunityCloseRecord[]>;
+  stakeholders(id: string): Promise<CrmOpportunityStakeholder[]>;
+  stakeholderReferences(entries: CrmOpportunityStakeholder[]): Promise<{
+    customer: CrmCustomer; contacts: Map<string, CrmContact>; points: Map<string, CrmContactPoint>;
+  }>;
+  saveStakeholder(id: string, value: CrmOpportunityStakeholder): Promise<void>;
+  removeStakeholder(id: string, contactId: string | null): Promise<void>;
   saveMigrationPreview(id: string, fingerprint: string): Promise<void>;
   consumeMigrationPreview(id: string, fingerprint: string): Promise<boolean>;
   original(operationId: string): Promise<CrmStoredOpportunityReceipt | undefined>;
@@ -77,6 +87,18 @@ function enteredStage(pipeline: CrmPipeline, id: string, value: Pick<CrmOpportun
   if (stage.requirements?.some(requirement => isMissing(requirement, value)))
     throw new CrmError("state_conflict", "商机未满足当前阶段进入条件");
   return { stage, index };
+}
+
+function stakeholderView(stakeholder: CrmOpportunityStakeholder,
+  { customer, contacts, points }: Awaited<ReturnType<CrmOpportunityUnit["stakeholderReferences"]>>) {
+  const contact = stakeholder.contactId === null ? undefined : contacts.get(stakeholder.contactId);
+  const active = stakeholder.contactId === null ? customer.kind === "person" : Boolean(contact && !contact.endedAt);
+  return { ...stakeholder, active, displayName: stakeholder.contactId === null && active ? customer.name : contact?.displayName,
+    points: stakeholder.pointIds.map(id => {
+      const point = points.get(id);
+      return active && point && !point.retiredAt && (point.contactId ?? null) === stakeholder.contactId
+        ? { id, active: true as const, kind: point.kind, value: point.value } : { id, active: false as const };
+    }) };
 }
 
 export class CrmOpportunityService {
@@ -189,6 +211,44 @@ export class CrmOpportunityService {
       return this.record(unit, principal, command.operationId, moved, "moved", payload);
     });
   }
+  stakeholders(principal: CorePrincipal, customerId: string, id: string) {
+    return this.run(principal, customerId, "read", async unit => {
+      const current = await this.current(unit, id);
+      const entries = await unit.stakeholders(id), refs = await unit.stakeholderReferences(entries);
+      return CrmOpportunityStakeholdersSchema.parse({ opportunityId: id, revision: current.revision,
+        customerKind: refs.customer.kind, customerName: refs.customer.name, entries: entries.map(entry => stakeholderView(entry, refs)) });
+    }, "business", "stakeholders");
+  }
+
+  changeStakeholder(principal: CorePrincipal, customerId: string, id: string, input: unknown) {
+    const command = ChangeCrmOpportunityStakeholderSchema.parse(input);
+    return this.run(principal, customerId, "update", async unit => {
+      CrmIdSchema.parse(id);
+      const payload = [id, command], action = command.action === "save" ? "stakeholder_saved" : "stakeholder_removed";
+      const previous = await this.previous(unit, principal, customerId, command.operationId, action, payload);
+      if (previous) return previous;
+      const current = await this.current(unit, id, command.expectedRevision);
+      this.requireOpen(current);
+      if (command.action === "save") {
+        const value = command.stakeholder;
+        if (new Set(value.pointIds).size !== value.pointIds.length)
+          throw new CrmError("state_conflict", "同一参与人的联系点不能重复");
+        const projection = stakeholderView(value, await unit.stakeholderReferences([value]));
+        if (!projection.active || projection.points.some(point => !point.active))
+          throw new CrmError("state_conflict", "请选择同一客户下有效的联系人和联系点");
+        const entries = await unit.stakeholders(id);
+        if (entries.length >= 50 && !entries.some(entry => entry.contactId === value.contactId))
+          throw new CrmError("state_conflict", "该商机的采购参与人已达到 50 位");
+        await unit.saveStakeholder(id, value);
+      } else {
+        await unit.removeStakeholder(id, command.contactId);
+      }
+      const value = { ...current, revision: current.revision + 1, updatedAt: this.clock().toISOString() };
+      await unit.update(value, current.revision);
+      return this.record(unit, principal, command.operationId, value, action, payload);
+    }, "business", "stakeholder-edit");
+  }
+
   previewMigration(principal: CorePrincipal, customerId: string, id: string, input: unknown) {
     const selection = PreviewCrmOpportunityMigrationSchema.parse(input);
     return this.run(principal, customerId, "read", async unit => {

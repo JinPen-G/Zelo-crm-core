@@ -95,6 +95,20 @@ export class CrmController {
       return this.opportunityRuntime().receipt(who, customerId, operationId);
     });
   }
+  @Get(CRM_HTTP.opportunityStakeholders.path)
+  opportunityStakeholders(@Param() params: unknown) {
+    return this.invoke(who => {
+      const { customerId, opportunityId } = CRM_HTTP.opportunityStakeholders.params.parse(params);
+      return this.opportunityRuntime().stakeholders(who, customerId, opportunityId);
+    });
+  }
+  @Post(CRM_HTTP.opportunityStakeholderChange.path) @HttpCode(200)
+  opportunityStakeholderChange(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => {
+      const { customerId, opportunityId } = CRM_HTTP.opportunityStakeholderChange.params.parse(params);
+      return this.opportunityRuntime().changeStakeholder(who, customerId, opportunityId, body);
+    });
+  }
   @Post(CRM_HTTP.opportunityMigrationPreview.path) @HttpCode(200)
   opportunityMigrationPreview(@Param() params: unknown, @Body() body: unknown) {
     return this.invoke(who => {

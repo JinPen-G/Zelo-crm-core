@@ -1,6 +1,8 @@
 /** 商机的正向金额使用十进制字符串，未填值与零值分开。 */
 import { z } from "zod";
 import { CrmIdSchema, CrmMemberIdSchema, CrmRevisionSchema } from "./contract-values";
+import { CrmCustomerNameSchema, CrmPartyKindSchema } from "./customer-contracts";
+import { CrmContactPointKindSchema, CrmContactPointSchema } from "./contact-point-contracts";
 import { CrmCurrencySchema, CrmStageRequirementSchema, CrmStageSchema } from "./contracts";
 
 const title = z.string().trim().min(1).max(160);
@@ -48,6 +50,24 @@ export const UpdateCrmOpportunitySchema = existing.extend({
   expectedAmount: CrmOpportunityAmountSchema.nullable().optional(),
   probabilityOverride: probabilityOverride.nullable().optional()
 });
+export const CrmOpportunityStakeholderSchema = z.object({
+  contactId: CrmIdSchema.nullable(), role: z.string().trim().min(1).max(80), pointIds: z.array(CrmIdSchema).max(10)
+}).strict();
+export type CrmOpportunityStakeholder = z.infer<typeof CrmOpportunityStakeholderSchema>;
+export const ChangeCrmOpportunityStakeholderSchema = z.discriminatedUnion("action", [
+  existing.extend({ action: z.literal("save"), stakeholder: CrmOpportunityStakeholderSchema }),
+  existing.extend({ action: z.literal("remove"), contactId: CrmIdSchema.nullable() })
+]);
+export const CrmOpportunityStakeholdersSchema = z.object({
+  opportunityId: CrmIdSchema, revision: CrmRevisionSchema, customerKind: CrmPartyKindSchema, customerName: CrmCustomerNameSchema,
+  entries: z.array(CrmOpportunityStakeholderSchema.extend({
+    displayName: CrmCustomerNameSchema.optional(), active: z.boolean(),
+    points: z.array(z.discriminatedUnion("active", [
+      z.object({ id: CrmIdSchema, active: z.literal(true), kind: CrmContactPointKindSchema, value: CrmContactPointSchema.shape.value }).strict(),
+      z.object({ id: CrmIdSchema, active: z.literal(false) }).strict()
+    ])).max(10)
+  })).max(50)
+}).strict();
 export const MoveCrmOpportunitySchema = existing.extend({
   stageId: CrmIdSchema, reason, probabilityOverride: probabilityOverride.optional()
 });
@@ -131,7 +151,7 @@ export const CrmOpportunityCreateOptionsSchema = z.object({
 }).strict();
 export const CrmOpportunityReceiptSchema = z.object({
   opportunityId: CrmIdSchema, customerId: CrmIdSchema, operationId: CrmIdSchema, revision: CrmRevisionSchema,
-  action: z.enum(["created", "updated", "moved", "closed", "reopened", "migrated"])
+  action: z.enum(["created", "updated", "moved", "closed", "reopened", "migrated", "stakeholder_saved", "stakeholder_removed"])
 }).strict();
 export type CrmOpportunityReceipt = z.infer<typeof CrmOpportunityReceiptSchema>;
 export const CrmOpportunityReceiptLookupSchema = z.discriminatedUnion("status", [
@@ -145,6 +165,7 @@ export const CRM_OPPORTUNITY_PERMISSIONS = [
   { resource: "opportunity", action: "update", name: "编辑及推进获权商机" },
   { resource: "opportunity", action: "close", name: "记录商机赢单或失单" },
   { resource: "opportunity", action: "reopen", name: "重新打开已关闭商机" },
+  { resource: "opportunity", action: "stakeholder-edit", name: "管理商机采购参与人与联系点关联" },
   { resource: "opportunity", action: "migrate", name: "逐笔迁移开放商机的流程版本" },
   { resource: "opportunity", action: "stage-redirect", name: "回退或跳转获权商机阶段" },
   { resource: "opportunity", action: "amount-read", name: "读取商机预计金额" },

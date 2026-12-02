@@ -7,6 +7,20 @@ import { CRM_CORE_ID, CRM_DATA_READABLE, CrmError } from "./contracts";
 import type { CrmCustomerAccess, CrmCustomerExecutionRequest, CrmCustomerProfileRead, CrmStoredCustomerReceipt } from "./customer-ports";
 import type { SystemUserRow } from "@rental-os/platform-contracts";
 
+type OpportunityOperation = {
+  action: CrmCustomerExecutionRequest["action"]; permission: string; dataVersion: string;
+  explicit?: boolean; readRelationships?: boolean;
+};
+const opportunityOperations: Record<NonNullable<CrmCustomerExecutionRequest["opportunityLifecycle"]>, OpportunityOperation> = {
+  close: { action: "update", permission: "close", dataVersion: "0.1.10" },
+  reopen: { action: "update", permission: "reopen", dataVersion: "0.1.10" },
+  history: { action: "read", permission: "read", dataVersion: "0.1.10" },
+  "migration-preview": { action: "read", permission: "migrate", dataVersion: "0.1.11", explicit: true },
+  migrate: { action: "update", permission: "migrate", dataVersion: "0.1.11", explicit: true },
+  stakeholders: { action: "read", permission: "read", dataVersion: "0.1.12", readRelationships: true },
+  "stakeholder-edit": { action: "update", permission: "stakeholder-edit", dataVersion: "0.1.12", explicit: true, readRelationships: true }
+};
+
 export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(input: {
   principals: PlatformPrincipalAuthority<Tx>; access: PlatformCoreAccess<Tx>; audit: PlatformCoreBusinessAudit<Tx>;
 }) {
@@ -19,16 +33,15 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
         throw new CrmError("denied", "CRM 客户操作不符合已登记动作");
       const lease = await input.principals.lock(transaction, request.principal, request.principal.tenantId);
       const lifecycle = request.opportunityLifecycle;
-      if (lifecycle !== undefined && (resource !== "opportunity" || request.purpose !== "business"
-        || !["close", "reopen", "history", "migration-preview", "migrate"].includes(lifecycle)
-        || request.action !== (lifecycle === "history" || lifecycle === "migration-preview" ? "read" : "update")))
+      const operation = lifecycle !== undefined && Object.hasOwn(opportunityOperations, lifecycle) ? opportunityOperations[lifecycle] : undefined;
+      if (lifecycle !== undefined && (!operation || resource !== "opportunity" || request.purpose !== "business" || request.action !== operation.action))
         throw new CrmError("denied", "CRM 商机操作与授权入口不匹配");
-      const migration = lifecycle === "migrate" || lifecycle === "migration-preview";
-      const action = migration ? "migrate" : lifecycle === "close" || lifecycle === "reopen" ? lifecycle : request.action;
+      const action = operation?.permission ?? request.action, permissionCode = `crm:${resource}:${action}`;
       const permissions = ["crm:customer:read", ...(resource === "access" ? ["crm:access:manage"] :
-        [`crm:${resource}:${action}`, `crm:${resource}:read`]), ...additionalPermissions];
+        [permissionCode, `crm:${resource}:read`]), ...additionalPermissions,
+        ...(operation?.readRelationships ? ["crm:contact:read", "crm:contact-point:read"] : [])];
       const hasPermissions = (user: SystemUserRow) => permissions.every(permission =>
-        migration && permission === "crm:opportunity:migrate" ? user.permissions.includes(permission)
+        operation?.explicit && permission === permissionCode ? user.permissions.includes(permission)
           : hasEffectivePermission(user.permissions, permission));
       const canManageGrants = (user: SystemUserRow) => resource !== "access" || (user.permissions.includes("crm:access:manage")
         && (user.isPlatformAdmin || user.dataScope === "all" && hasEffectivePermission(user.permissions, "system:user:manage")));
@@ -63,7 +76,7 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
           || resource === "attachment" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.6" })
           || resource === "access" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.7" })
           || resource === "opportunity" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.9" })
-          || lifecycle && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: migration ? "0.1.11" : "0.1.10" })
+          || operation && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: operation.dataVersion })
           || again && (!original || original.bindingId !== binding.bindingId || original.revision !== binding.revision || original.dataVersion !== binding.dataVersion))
           throw new CrmError("denied", "CRM 原绑定已变化或数据版本不可读");
         original = binding;

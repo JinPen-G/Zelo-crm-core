@@ -1,22 +1,29 @@
 /** 商机当前状态、阶段轨迹和原操作同事务，读取绑定同一客户与负责人。 */
-import { empty, sqltag as sql } from "@prisma/client/runtime/library";
+import { empty, join, sqltag as sql } from "@prisma/client/runtime/library";
 import type { CoreHostSqlClient } from "@rental-os/core-host/mysql";
 import type { PlatformCoreBusinessAudit, PlatformCoreTransaction } from "@rental-os/platform-core-host";
 import { CRM_CORE_ID, CrmError } from "./contracts";
 import type { CrmCustomerAccess, CrmCustomerExecutionRequest } from "./customer-ports";
+import type { CrmCustomer } from "./customer-contracts";
+import { CrmContactSchema } from "./contact-contracts";
+import { CrmContactPointSchema } from "./contact-point-contracts";
 import { MysqlCrmCustomerRepository } from "./customer-mysql";
 import { createMysqlCrmRepository } from "./mysql";
 import { CrmOpportunityRecordSchema, CrmOpportunityStageEventSchema, CrmOpportunityReceiptSchema, CrmOpportunityCloseRecordSchema,
+  CrmOpportunityStakeholderSchema, type CrmOpportunityStakeholder,
   type CrmOpportunityRecord, type CrmOpportunityStageEvent, type CrmOpportunityCloseRecord } from "./opportunity-contracts";
 import type { CrmOpportunityExecution, CrmOpportunityFieldAccess, CrmOpportunityUnit, CrmStoredOpportunityReceipt } from "./opportunity-service";
 
 type ValueRow = { id: string; revision: number | bigint; pipelineVersion: number | bigint; value: unknown };
 const json = (value: unknown) => typeof value === "string" ? JSON.parse(value) : value;
+const stakeholderKey = (contactId: string | null) => contactId === null ? "customer" : `contact:${contactId}`;
 
 class MysqlOpportunityUnit implements CrmOpportunityUnit {
-  constructor(private readonly tx: PlatformCoreTransaction, private readonly tenantId: string, private readonly customerId: string,
+  constructor(private readonly tx: PlatformCoreTransaction, private readonly tenantId: string, private readonly customer: CrmCustomer,
     private readonly ownerId: string, readonly fields: CrmOpportunityFieldAccess,
     private readonly audit: (receipt: CrmStoredOpportunityReceipt) => Promise<void>) {}
+
+  private get customerId() { return this.customer.id; }
 
   private settingsStore() {
     return createMysqlCrmRepository(this.tx, this.tenantId, async () => { throw Error("Opportunity cannot write settings"); });
@@ -116,6 +123,49 @@ class MysqlOpportunityUnit implements CrmOpportunityUnit {
       ${before !== undefined ? sql`AND revision<${before}` : empty} ORDER BY revision DESC LIMIT ${limit}`);
     return rows.map(row => this.closeValue(opportunityId, row));
   }
+  async stakeholders(id: string) {
+    const rows = await this.tx.$queryRaw<Array<{ relationKey: string; value: unknown }>>`
+      SELECT relation_key AS relationKey,value FROM crm_opportunity_stakeholders
+      WHERE tenant_id=${this.tenantId} AND opportunity_id=${id} ORDER BY relation_key LIMIT 51`;
+    if (rows.length > 50) throw new CrmError("state_conflict", "采购参与人数据超出可读取范围");
+    return rows.map(row => {
+      const entry = CrmOpportunityStakeholderSchema.parse(json(row.value));
+      if (row.relationKey !== stakeholderKey(entry.contactId)) throw new CrmError("state_conflict", "商机参与人关系不一致");
+      return entry;
+    });
+  }
+  async stakeholderReferences(entries: CrmOpportunityStakeholder[]) {
+    const contactIds = [...new Set(entries.flatMap(entry => entry.contactId === null ? [] : [entry.contactId]))];
+    const pointIds = [...new Set(entries.flatMap(entry => entry.pointIds))];
+    // 原客户行已锁住，联系人变更和联系点停用沿同一把客户锁。
+    const contacts = contactIds.length ? await this.tx.$queryRaw<Array<{ id: string; active: boolean | number | bigint; value: unknown }>>(sql`
+      SELECT id,active,value FROM crm_contact_relations WHERE tenant_id=${this.tenantId} AND customer_id=${this.customerId}
+      AND id IN (${join(contactIds)})`) : [];
+    const points = pointIds.length ? await this.tx.$queryRaw<Array<{ id: string; contactId: string | null; active: boolean | number | bigint; value: unknown }>>(sql`
+      SELECT id,contact_id AS contactId,active,value FROM crm_contact_points WHERE tenant_id=${this.tenantId} AND customer_id=${this.customerId}
+      AND id IN (${join(pointIds)})`) : [];
+    return { customer: this.customer, contacts: new Map(contacts.map(row => {
+      const value = CrmContactSchema.parse(json(row.value));
+      if (value.id !== row.id || value.customerId !== this.customerId || Boolean(row.active) !== !value.endedAt)
+        throw new CrmError("state_conflict", "联系人关系不一致");
+      return [row.id, value];
+    })), points: new Map(points.map(row => {
+      const value = CrmContactPointSchema.parse(json(row.value));
+      if (value.id !== row.id || value.customerId !== this.customerId || (value.contactId ?? null) !== row.contactId
+        || Boolean(row.active) !== !value.retiredAt) throw new CrmError("state_conflict", "联系点关系不一致");
+      return [row.id, value];
+    })) };
+  }
+  async saveStakeholder(id: string, input: CrmOpportunityStakeholder) {
+    const value = CrmOpportunityStakeholderSchema.parse(input), encoded = JSON.stringify(value);
+    await this.tx.$executeRaw`INSERT INTO crm_opportunity_stakeholders (tenant_id,opportunity_id,relation_key,value)
+      VALUES (${this.tenantId},${id},${stakeholderKey(value.contactId)},${encoded}) ON DUPLICATE KEY UPDATE value=${encoded}`;
+  }
+  async removeStakeholder(id: string, contactId: string | null) {
+    const changed = await this.tx.$executeRaw`DELETE FROM crm_opportunity_stakeholders
+      WHERE tenant_id=${this.tenantId} AND opportunity_id=${id} AND relation_key=${stakeholderKey(contactId)}`;
+    if (changed !== 1) throw new CrmError("not_found", "当前商机没有该参与人");
+  }
   async saveMigrationPreview(id: string, fingerprint: string) {
     // 商机行已锁定；重复预览在相同内容下允许写入相同值。
     await this.tx.$executeRaw`UPDATE crm_opportunities SET migration_preview_fingerprint=${fingerprint}
@@ -163,7 +213,7 @@ export function createMysqlCrmOpportunityExecution<Tx extends PlatformCoreTransa
     if (!customer || customer.id !== customerId || customer.ownerId !== lease.userId)
       throw new CrmError("not_found", "客户不在当前可操作的商机范围");
     if (customer.archived && (request.mutation || request.opportunityLifecycle === "migration-preview")) throw new CrmError("state_conflict", "已归档客户不能修改商机");
-    const unit = new MysqlOpportunityUnit(tx, lease.tenantId, customerId, lease.userId, lease.opportunityFields,
+    const unit = new MysqlOpportunityUnit(tx, lease.tenantId, customer, lease.userId, lease.opportunityFields,
       ({ actorId, receipt, fingerprint }) => input.audit.recordCoreBusinessReceipt(tx, {
         tenantId: lease.tenantId, userId: actorId, coreId: CRM_CORE_ID, targetType: "crm-opportunity", targetId: receipt.opportunityId,
         operationId: receipt.operationId, revision: receipt.revision, fingerprint, state: receipt.action
