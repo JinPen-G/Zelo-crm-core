@@ -9,5 +9,6 @@ export * from "./openapi";
 export * from "./customer-contracts";
 export * from "./customer-ports";
 export * from "./customer-service";
+export * from "./contact-service";
 export * from "./timeline-contracts";
 export * from "./timeline-service";

@@ -288,33 +288,166 @@ async function run() {
     assert.equal(f.state.settings.size, 1); assert.equal(f.state.pipelines.size, 1);
   });
 
+  await check('联系人关系隔离、原键恢复、修订和撤权回滚', async () => {
+    const { createMysqlCrmContactExecution } = build.load(path.join(path.dirname(build.exported('@rental-os/crm-core', true)), 'contact-mysql.js'));
+    const scoped = (principal, id) => ({
+      tenantId: principal.tenantId, ownerId: principal.subjectId, kind: 'organization', id, partyId: `${id}-company`,
+      name: id, sourceId: 'manual', lifecycle: 'customer', archived: false, revision: 1,
+      region: '', industry: '', tags: [], createdBy: principal.subjectId, updatedBy: principal.subjectId,
+      createdAt: fixedTime, updatedAt: fixedTime
+    });
+    const customers = new Map([
+      [key(alice.tenantId, 'first'), scoped(alice, 'first')], [key(alice.tenantId, 'second'), scoped(alice, 'second')],
+      [key(alice.tenantId, 'private'), scoped(bob, 'private')], [key(carol.tenantId, 'first'), scoped(carol, 'first')]
+    ]);
+    let state = { people: new Map(), contacts: new Map(), receipts: new Map(), audits: [] };
+    let failAudit = false, revoke = false;
+    const client = { async $transaction(work) {
+      const next = clone(state);
+      const sql = (parts, ...args) => {
+        const text = parts.join('?').replace(/\s+/g, ' ').trim();
+        if (text.startsWith('SELECT value FROM crm_customers')) {
+          assert.match(text, /WHERE tenant_id=\? AND id=\? AND owner_id=\? FOR UPDATE$/);
+          const [tenant, id, owner] = args, row = customers.get(key(tenant, id));
+          return row?.ownerId === owner ? [{ value: clone(row) }] : [];
+        }
+        if (text.startsWith('SELECT actor_id AS actorId,fingerprint,result FROM crm_contact_operations'))
+          return [next.receipts.get(key(...args))].filter(Boolean);
+        if (text.startsWith('INSERT INTO crm_parties')) {
+          const [tenant, id, kind] = args;
+          assert.equal(kind, 'person'); assert(!next.people.has(key(tenant, id)));
+          next.people.set(key(tenant, id), kind); return 1;
+        }
+        if (text.startsWith('INSERT INTO crm_contact_relations')) {
+          const [customerId, id, revision, value, tenant, personId] = args;
+          assert.equal(next.people.get(key(tenant, personId)), 'person');
+          next.contacts.set(key(tenant, customerId, id), { tenant, customerId, id, revision, value: JSON.parse(value), personId, active: true });
+          return 1;
+        }
+        if (text.startsWith('UPDATE crm_contact_relations')) {
+          const [active, revision, value, tenant, customerId, id, expected] = args;
+          const row = next.contacts.get(key(tenant, customerId, id));
+          if (!row?.active || row.revision !== expected) return 0;
+          Object.assign(row, { active, revision, value: JSON.parse(value) }); return 1;
+        }
+        if (text.startsWith('INSERT INTO crm_contact_operations')) {
+          const [tenant, operationId, customerId, contactId, actorId, fingerprint, result] = args;
+          assert(next.contacts.has(key(tenant, customerId, contactId)));
+          assert(!next.receipts.has(key(tenant, operationId)));
+          next.receipts.set(key(tenant, operationId), { actorId, fingerprint, result: JSON.parse(result) }); return 1;
+        }
+        if (text.includes('FROM crm_contact_relations')) {
+          assert.match(text, /WHERE tenant_id=\? AND customer_id=\?/);
+          const [tenant, customerId, selected] = args;
+          const rows = [...next.contacts.values()].filter(row => row.tenant === tenant && row.customerId === customerId);
+          if (text.includes('person_id=?')) return rows.filter(row => row.personId === selected && row.active);
+          if (text.endsWith('AND id=?')) return rows.filter(row => row.id === selected);
+          assert.match(text, /LOCATE\(\?,JSON_UNQUOTE\(JSON_EXTRACT\(value,'\$\.displayName'\)\)\)/);
+          const search = args[4];
+          const filtered = rows.filter(row => (selected === null || row.active === selected) && row.value.displayName.includes(search))
+            .sort((a, b) => a.id.localeCompare(b.id));
+          return text.startsWith('SELECT COUNT') ? [{ count: filtered.length }] : filtered.slice(args[7], args[7] + args[6]);
+        }
+        throw Error(`Unexpected contact fixture SQL: ${text}`);
+      };
+      const result = await work({ $queryRaw: async (...args) => sql(...args), $executeRaw: async (...args) => sql(...args), next });
+      state = next; return result;
+    } };
+    let id = 0;
+    const contacts = new api.CrmContactService(createMysqlCrmContactExecution(client, {
+      authorize: async (_, { principal }) => ({ tenantId: principal.tenantId, userId: principal.subjectId, scope: 'own',
+        revalidate: async () => { if (revoke) throw Error('contact lease revoked'); } }),
+      audit: async (tx, _, receipt) => { if (failAudit) throw Error('contact audit failed'); tx.next.audits.push(receipt.result); }
+    }), clock, () => `test-id-${++id}`);
+    const fields = { displayName: '张经理', title: '采购', role: '决策人' };
+    const create = { ...fields, operationId: 'new-contact', identity: { kind: 'new' } };
+    const first = await contacts.create(alice, 'first', create);
+    assert.deepEqual(await contacts.create(alice, 'first', create), first);
+    assert.equal(state.audits.length, 1);
+    await assert.rejects(contacts.create(alice, 'first', { ...create, title: '采购部' }), errorCode('operation_conflict'));
+    const reuse = { ...create, operationId: 'reuse-contact', displayName: '张工',
+      identity: { kind: 'contact', customerId: 'first', contactId: first.contactId } };
+    const second = await contacts.create(alice, 'second', reuse);
+    assert.notEqual(second.contactId, first.contactId);
+    assert.equal(state.people.size, 1);
+    await assert.rejects(contacts.create(alice, 'second', { ...reuse, operationId: 'duplicate' }), errorCode('state_conflict'));
+    await assert.rejects(contacts.create(alice, 'second', { ...reuse, operationId: 'wrong-source', identity: { ...reuse.identity, customerId: 'private' } }), errorCode('not_found'));
+    await assert.rejects(contacts.list(bob, 'first', {}), errorCode('not_found'));
+    assert.deepEqual(await contacts.list(carol, 'first', {}), { rows: [], total: 0 });
+    const end = { ...fields, operationId: 'end', expectedRevision: 1, endRelationship: true };
+    await assert.rejects(contacts.update(alice, 'second', first.contactId, end), errorCode('not_found'));
+    await assert.rejects(contacts.update(alice, 'first', first.contactId, { ...end, expectedRevision: 2 }), errorCode('revision_conflict'));
+    for (const fault of ['audit', 'revoke']) {
+      const before = clone(state);
+      failAudit = fault === 'audit'; revoke = fault === 'revoke';
+      await assert.rejects(contacts.update(alice, 'first', first.contactId, end), /contact /);
+      assert.deepEqual(state, before);
+    }
+    await assert.rejects(contacts.list(alice, 'first', {}), /lease revoked/);
+    revoke = false;
+    const ended = await contacts.update(alice, 'first', first.contactId, end);
+    assert.equal(ended.action, 'ended');
+    assert.deepEqual(await contacts.update(alice, 'first', first.contactId, end), ended);
+    assert.equal((await contacts.list(alice, 'first', {})).total, 0);
+    assert.equal((await contacts.list(alice, 'first', { status: 'ended', search: '张' })).rows[0].endedAt, fixedTime);
+    const remaining = (await contacts.list(alice, 'second', {})).rows[0];
+    assert.equal(remaining.displayName, '张工'); assert(!('personId' in remaining));
+    assert.deepEqual(await contacts.receipt(alice, 'new-contact'), { status: 'recorded', receipt: first });
+    customers.get(key(alice.tenantId, 'first')).ownerId = bob.subjectId;
+    assert.deepEqual(await contacts.receipt(alice, 'new-contact'), { status: 'unavailable' });
+    assert.deepEqual(await contacts.receipt(bob, 'new-contact'), { status: 'unavailable' });
+  });
+
   await check('HTTP 政策与 OpenAPI 同源；仅 operator/明确权限/原收据路径', async () => {
     const contribution = http.createCrmHttpContribution(), specification = openapi.createCrmOpenApi();
     const registered = cc.registerCoreHttpRoutes([{ manifest, contribution }]);
     assert.equal(registered.ok, true, JSON.stringify(registered.issues));
-    assert.equal(contribution.routes.length, 3);
-    assert.equal(Object.values(specification.paths).reduce((sum, methods) => sum + Object.keys(methods).length, 0), 3);
-    for (const definition of Object.values(http.CRM_HTTP)) {
-      const route = `/cores/crm/${definition.path}`, requested = route.replace(':operationId', 'original-1');
+    assert.equal(contribution.routes.length, Object.keys(http.CRM_HTTP).length);
+    assert.equal(Object.values(specification.paths).reduce((sum, methods) => sum + Object.keys(methods).length, 0), contribution.routes.length);
+    const settings = ['settings', 'updateSettings', 'receipt'];
+    for (const [action, definition] of Object.entries(http.CRM_HTTP)) {
+      const route = `/cores/crm/${definition.path}`, requested = route.replace(/:[A-Za-z]+/g, 'test-id');
       const policy = registered.registry.resolve(definition.method, requested, 'operator');
-      assert(policy); assert.deepEqual(policy.permissionCodes, ['crm:settings:manage']);
-      assert.equal(policy.purpose, definition.purpose); assert.equal(policy.startsNewBusiness, false);
+      assert(policy); assert.deepEqual(policy.permissionCodes, [`crm:${definition.resource}:${definition.permission}`]);
+      assert.equal(policy.purpose, definition.purpose); assert.equal(policy.startsNewBusiness, definition.startsNewBusiness);
+      if (settings.includes(action)) {
+        assert.deepEqual(policy.permissionCodes, ['crm:settings:manage']);
+        assert.equal(policy.startsNewBusiness, false);
+      }
       assert.equal(registered.registry.resolve(definition.method, requested, 'client'), undefined);
-      const documented = specification.paths['/api' + route.replace(':operationId', '{operationId}')][definition.method.toLowerCase()];
+      const documented = specification.paths['/api' + route.replace(/:([A-Za-z]+)/g, '{$1}')][definition.method.toLowerCase()];
       assert.equal(documented['x-core-purpose'], policy.purpose);
       assert.deepEqual(documented['x-core-permissions'], policy.permissionCodes);
       if ('body' in definition) {
-        const requestSchema = specification.schemas[documented.operationId + '.Request'];
+        const requestSchema = specification.schemas[`crm.${action}.Request`];
         assert.deepEqual(Object.keys(requestSchema.properties).sort(), Object.keys(definition.body.shape).sort());
-        assert.deepEqual([...requestSchema.required].sort(), Object.keys(definition.body.shape).sort());
+        assert.deepEqual([...requestSchema.required].sort(), Object.entries(definition.body.shape)
+          .filter(([, schema]) => !schema.isOptional()).map(([name]) => name).sort());
         assert.equal(requestSchema.additionalProperties, false);
-        assert.equal(definition.body.safeParse({ ...update('spoof'), tenantId: 'tenant-b' }).success, false);
-        assert.equal(definition.body.safeParse({ ...update('bad-zone'), timeZone: 'Invalid/Nowhere' }).success, false,
-          'OpenAPI 结构转换不能删除运行时 refine');
+        if (action === 'updateSettings') {
+          assert.equal(definition.body.safeParse({ ...update('spoof'), tenantId: 'tenant-b' }).success, false);
+          assert.equal(definition.body.safeParse({ ...update('bad-zone'), timeZone: 'Invalid/Nowhere' }).success, false,
+            'OpenAPI 结构转换不能删除运行时 refine');
+        }
       }
     }
     assert.equal(registered.registry.resolve('DELETE', '/cores/crm/settings', 'operator'), undefined);
     assert.equal(registered.registry.resolve('GET', '/cores/crm/unregistered', 'operator'), undefined);
+  });
+  await check('当前物理观察纳入联系人关系与原收据；缺表保持不可用', async () => {
+    const queries = [];
+    const observation = await api.readCrmPhysicalData({ $queryRaw: async statement => {
+      assert.match(statement.sql, /information_schema/);
+      queries.push(statement.values);
+      return [];
+    } });
+    assert.equal(observation, undefined);
+    assert.equal(queries.length, 5);
+    for (const tables of queries) {
+      assert(tables.includes('crm_customers'));
+      assert(tables.includes('crm_contact_relations'));
+      assert(tables.includes('crm_contact_operations'));
+    }
   });
   await check('标准包声明、迁移摘要与内存归档闭合；私有资料不入包', async () => {
     const packaging = load('@rental-os/core-contracts/package'), archive = load('@rental-os/core-contracts/archive');
@@ -329,7 +462,7 @@ async function run() {
       const bytes = generated.get(name) ?? build.outputs.get(absolute) ?? fs.readFileSync(absolute);
       files.set(name, Buffer.from(bytes));
     }
-    const inspected = packaging.inspectCorePackageFiles(files, { platform: '0.1.17', contract: '0.1.1', node: '22.12.0', capabilities: {} });
+    const inspected = packaging.inspectCorePackageFiles(files, { platform: '0.3.0', contract: '0.1.1', node: '22.12.0', capabilities: {} });
     assert.equal(inspected.ok, true, JSON.stringify(inspected.issues));
     assert(![...files.keys()].some(name => /^(?:docs|node_modules|test)\//.test(name)));
     const packed = archive.createCoreArchive(files), unpacked = archive.readCoreArchive(packed.bytes, packed.sha256);

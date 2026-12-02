@@ -51,6 +51,14 @@ Agent 工具和销售策略由本 Core 提供，宿主通过公开出口组合�
 
 客户修改使用 `POST /api/cores/crm/customers/:customerId/update`，与列表查询的 `/customers/query` 明确分开；HTTP政策、Nest、OpenAPI和后台沿同一合同，不能依赖路由登记顺序区分读取与修改权限。
 
+## 企业联系人
+
+企业客户详情进入“企业联系人”，可查有效和已结束的关系，按修订修改称呼、职务及业务角色，保留离职前的关系记录。新增可创建最小自然人，或明确引用当前获权的个人客户或企业联系人。两家企业引用同一人时，各自的资料独立编辑，列表与原结果只返回当前关系字段。
+
+[同源路由](src/contact-http.ts)由独立宿主显式装配，[领域服务](src/contact-service.ts)先锁当前本人范围内的企业客户，再写关系，[MySQL 适配](src/contact-mysql.ts)同事务写原收据及公共审计。查阅需要客户和联系人读权限，写入另外核对应创建或修改权限。已结束的关系只读，后续重新任职可用原身份创建新关系。归档客户不能新增、引用或编辑联系人。
+
+[联系人前进迁移](migrations/005-contacts.sql)随 Core `0.1.4` 及数据版本 `0.1.4` 交付。联系人入口要求新绑定数据版本，原四份迁移及收据保持原字节和原含义。团队分派、联系人字段授权、联系方式、偏好与附件由 CRM-03 后续切片接入。
+
 ## 原服务完成与跟进
 
 [collaboration](src/collaboration.ts) 的 `createCrmServiceCollaboration` 接收来源Core正式清单、完成事件、当前对象投影和 `confirm` 原事实参加者；标准公共服务只持有引用。Rental场景使用其正式 `createRentalServiceCompletion`，完成终点是原 `order.settle` 成功收据。客户由用户明确选择，缺失或多关联保存待人工状态，绝不按名称或联系方式建客户。

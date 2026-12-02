@@ -14,6 +14,8 @@ import type { CrmStoredReceipt } from "./ports";
 import { createCrmServer } from "./server";
 import { CrmSettingsService } from "./service";
 import { CrmCustomerService } from "./customer-service";
+import { CrmContactService } from "./contact-service";
+import { createMysqlCrmContactExecution } from "./contact-mysql";
 import { createCrmCustomerAuthority } from "./customer-platform";
 import { createMysqlCrmCustomerExecution } from "./customer-mysql";
 import { createCrmTimelineAuthority } from "./timeline-platform";
@@ -24,7 +26,7 @@ import type { CoreServerContribution } from "@rental-os/core-contracts";
 import type { CollaborationObjectParticipant } from "@rental-os/core-contracts/collaboration";
 
 export interface CrmPlatformHost<Tx extends PlatformCoreTransaction> {
-  service: CrmSettingsService; customers: CrmCustomerService; timeline: CrmTimelineService<Tx>;
+  service: CrmSettingsService; customers: CrmCustomerService; contacts: CrmContactService; timeline: CrmTimelineService<Tx>;
   collaborationObjects: CollaborationObjectParticipant<Tx>; principals: PlatformPrincipalAuthority<Tx>; server: CoreServerContribution;
   serviceReads: ReturnType<typeof createCrmTimelineAuthority<Tx>>["serviceReads"];
 }
@@ -124,11 +126,18 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
     await scope.revalidate();
     return configuration;
   }, { isolationLevel: "ReadCommitted" });
-  const customers = new CrmCustomerService(createMysqlCrmCustomerExecution(input.database,
-    createCrmCustomerAuthority({ principals, access, audit: input.audit })));
+  const customerAuthority = createCrmCustomerAuthority({ principals, access, audit: input.audit });
+  const customers = new CrmCustomerService(createMysqlCrmCustomerExecution(input.database, customerAuthority));
+  const contacts = new CrmContactService(createMysqlCrmContactExecution(input.database, {
+    authorize: (tx, request) => customerAuthority.authorize(tx, request, "contact"),
+    audit: (tx, tenantId, { actorId, fingerprint, result }) => input.audit.recordCoreBusinessReceipt(tx, {
+      tenantId, userId: actorId, coreId: CRM_CORE_ID, targetType: "crm-contact", targetId: result.contactId,
+      operationId: result.operationId, revision: result.revision, fingerprint, state: result.action
+    })
+  }));
   const timelineAuthority = createCrmTimelineAuthority({ principals, users: input.users, access, audit: input.audit, participants: input.timelineParticipants });
   const timeline = new CrmTimelineService(createMysqlCrmTimelineExecution(input.database, timelineAuthority.authority));
-  return { service: new CrmSettingsService(execution), customers, timeline, collaborationObjects: timelineAuthority.objects,
+  return { service: new CrmSettingsService(execution), customers, contacts, timeline, collaborationObjects: timelineAuthority.objects,
     serviceReads: timelineAuthority.serviceReads, principals, server: createCrmServer({
     resolveAuthorizedBinding, readConfiguration,
     initializationRepository(handle, scope) {
