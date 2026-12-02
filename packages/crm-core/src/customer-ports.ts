@@ -26,7 +26,7 @@ export interface CrmCustomerRepository {
 export interface CrmCustomerExecutionRequest {
   principal: CorePrincipal; action: "read" | "create" | "update";
   purpose: "business" | "original_receipt"; mutation: boolean;
-  opportunityLifecycle?: "close" | "reopen" | "history";
+  opportunityLifecycle?: "close" | "reopen" | "history" | "migration-preview" | "migrate";
 }
 export interface CrmCustomerExecution {
   run<T>(request: CrmCustomerExecutionRequest, work: (store: CrmCustomerRepository, access: CrmCustomerAccess) => Promise<T>): Promise<T>;

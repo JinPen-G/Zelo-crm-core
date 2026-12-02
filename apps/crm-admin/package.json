@@ -1,6 +1,6 @@
 {
   "name": "@rental-os/crm-admin",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -19,7 +19,7 @@
     "@rental-os/platform-admin": "0.1.0",
     "@rental-os/platform-contracts": "0.1.0",
     "@rental-os/core-contracts": "0.1.0",
-    "@rental-os/crm-core": "0.1.10",
+    "@rental-os/crm-core": "0.1.11",
     "@tanstack/react-query": "5.101.4",
     "lucide-react": "^1.49.0",
     "motion": "14.6.0",

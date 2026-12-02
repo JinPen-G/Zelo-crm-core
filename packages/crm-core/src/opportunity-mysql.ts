@@ -116,6 +116,16 @@ class MysqlOpportunityUnit implements CrmOpportunityUnit {
       ${before !== undefined ? sql`AND revision<${before}` : empty} ORDER BY revision DESC LIMIT ${limit}`);
     return rows.map(row => this.closeValue(opportunityId, row));
   }
+  async saveMigrationPreview(id: string, fingerprint: string) {
+    // 商机行已锁定；重复预览在相同内容下允许写入相同值。
+    await this.tx.$executeRaw`UPDATE crm_opportunities SET migration_preview_fingerprint=${fingerprint}
+      WHERE tenant_id=${this.tenantId} AND customer_id=${this.customerId} AND owner_id=${this.ownerId} AND id=${id}`;
+  }
+  async consumeMigrationPreview(id: string, fingerprint: string) {
+    return await this.tx.$executeRaw`UPDATE crm_opportunities SET migration_preview_fingerprint=NULL
+      WHERE tenant_id=${this.tenantId} AND customer_id=${this.customerId} AND owner_id=${this.ownerId} AND id=${id}
+      AND migration_preview_fingerprint=${fingerprint}` === 1;
+  }
   async original(operationId: string) {
     const rows = await this.tx.$queryRaw<Array<{ opportunityId: string; actorId: string; fingerprint: string; result: unknown }>>`
       SELECT opportunity_id AS opportunityId,actor_id AS actorId,fingerprint,result FROM crm_opportunity_operations
@@ -144,11 +154,15 @@ export function createMysqlCrmOpportunityExecution<Tx extends PlatformCoreTransa
     const lease = await input.authorize(tx, request);
     if (lease.tenantId !== request.principal.tenantId || lease.userId !== request.principal.subjectId || !lease.opportunityFields)
       throw new CrmError("denied", "商机事务主体或字段范围不一致");
+    // 与发布事务使用同一配置行锁，提交期间当前流程版本不能变化。
+    if (request.opportunityLifecycle === "migrate") {
+      await createMysqlCrmRepository(tx, lease.tenantId, async () => { throw Error("Opportunity cannot write settings"); }).lockSettings();
+    }
     const customer = await new MysqlCrmCustomerRepository(tx, lease.tenantId, async () => { throw Error("Opportunity cannot write customer"); })
       .customer(customerId, lease.userId);
     if (!customer || customer.id !== customerId || customer.ownerId !== lease.userId)
       throw new CrmError("not_found", "客户不在当前可操作的商机范围");
-    if (customer.archived && request.mutation) throw new CrmError("state_conflict", "已归档客户不能修改商机");
+    if (customer.archived && (request.mutation || request.opportunityLifecycle === "migration-preview")) throw new CrmError("state_conflict", "已归档客户不能修改商机");
     const unit = new MysqlOpportunityUnit(tx, lease.tenantId, customerId, lease.userId, lease.opportunityFields,
       ({ actorId, receipt, fingerprint }) => input.audit.recordCoreBusinessReceipt(tx, {
         tenantId: lease.tenantId, userId: actorId, coreId: CRM_CORE_ID, targetType: "crm-opportunity", targetId: receipt.opportunityId,

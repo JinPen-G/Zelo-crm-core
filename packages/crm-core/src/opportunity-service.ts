@@ -2,10 +2,13 @@
 import { randomUUID } from "node:crypto";
 import type { CorePrincipal } from "@rental-os/core-contracts";
 import { requestFingerprint } from "@rental-os/platform-contracts/request-fingerprint";
-import { CrmError, CrmIdSchema, type CrmPipeline } from "./contracts";
+import { CrmError, CrmIdSchema, type CrmPipeline, type CrmStageRequirementSchema } from "./contracts";
+import type { z } from "zod";
 import {
   CreateCrmOpportunitySchema, UpdateCrmOpportunitySchema, MoveCrmOpportunitySchema, CrmOpportunityStageEventSchema,
   CloseCrmOpportunitySchema, ReopenCrmOpportunitySchema, CrmOpportunityCloseRecordSchema,
+  CrmOpportunityMigrationPreviewSchema, PreviewCrmOpportunityMigrationSchema, MigrateCrmOpportunitySchema,
+  type CrmOpportunityMigrationSelection,
   CrmOpportunityListQuerySchema, CrmOpportunityTimelineQuerySchema, CrmOpportunityRecordSchema,
   type CrmOpportunityRecord, type CrmOpportunityAccessFields, type CrmOpportunityReceipt, type CrmOpportunityStageEvent,
   type CrmOpportunityCloseRecord
@@ -27,6 +30,8 @@ export interface CrmOpportunityUnit {
   saveClose(value: CrmOpportunityCloseRecord): Promise<void>;
   readClose(opportunityId: string, closeId: string): Promise<CrmOpportunityCloseRecord | undefined>;
   closeHistory(opportunityId: string, before: number | undefined, limit: number): Promise<CrmOpportunityCloseRecord[]>;
+  saveMigrationPreview(id: string, fingerprint: string): Promise<void>;
+  consumeMigrationPreview(id: string, fingerprint: string): Promise<boolean>;
   original(operationId: string): Promise<CrmStoredOpportunityReceipt | undefined>;
   saveOriginal(original: CrmStoredOpportunityReceipt): Promise<void>;
 }
@@ -62,10 +67,14 @@ function projectedClose(value: CrmOpportunityCloseRecord, fields: CrmOpportunity
   const { expectedAmount: _estimate, ...rest } = value;
   return rest;
 }
+function isMissing(requirement: z.infer<typeof CrmStageRequirementSchema>,
+  value: Pick<CrmOpportunityRecord, "expectedAmount" | "expectedCloseDate">) {
+  return requirement === "expected_amount" ? value.expectedAmount === null : value.expectedCloseDate === null;
+}
 function enteredStage(pipeline: CrmPipeline, id: string, value: Pick<CrmOpportunityRecord, "expectedAmount" | "expectedCloseDate">) {
   const index = pipeline.stages.findIndex(stage => stage.id === id), stage = pipeline.stages[index];
   if (!stage) throw new CrmError("not_found", "商机所用版本中没有该销售阶段");
-  if (stage.requirements?.some(requirement => requirement === "expected_amount" ? value.expectedAmount === null : value.expectedCloseDate === null))
+  if (stage.requirements?.some(requirement => isMissing(requirement, value)))
     throw new CrmError("state_conflict", "商机未满足当前阶段进入条件");
   return { stage, index };
 }
@@ -180,6 +189,41 @@ export class CrmOpportunityService {
       return this.record(unit, principal, command.operationId, moved, "moved", payload);
     });
   }
+  previewMigration(principal: CorePrincipal, customerId: string, id: string, input: unknown) {
+    const selection = PreviewCrmOpportunityMigrationSchema.parse(input);
+    return this.run(principal, customerId, "read", async unit => {
+      const { preview } = await this.resolveMigration(unit, principal, id, selection);
+      await unit.saveMigrationPreview(id, preview.previewFingerprint);
+      return preview;
+    }, "business", "migration-preview");
+  }
+  migrate(principal: CorePrincipal, customerId: string, id: string, input: unknown) {
+    const command = MigrateCrmOpportunitySchema.parse(input);
+    return this.run(principal, customerId, "update", async unit => {
+      CrmIdSchema.parse(id);
+      const payload = [id, command];
+      const previous = await this.previous(unit, principal, customerId, command.operationId, "migrated", payload);
+      if (previous) return previous;
+      const { current, stage, preview } = await this.resolveMigration(unit, principal, id, command.selection);
+      if (preview.previewFingerprint !== command.previewFingerprint)
+        throw new CrmError("revision_conflict", "迁移预览已变化，请重新预览");
+      if (preview.conditions.some(condition => condition.status === "restricted"))
+        throw new CrmError("denied", "当前账号无法核对目标阶段的进入条件");
+      if (preview.conditions.some(condition => condition.status === "missing"))
+        throw new CrmError("state_conflict", "请补齐目标阶段必填资料后重新预览");
+      if (!await unit.consumeMigrationPreview(id, preview.previewFingerprint))
+        throw new CrmError("revision_conflict", "请先预览本次迁移映射");
+      const now = this.clock().toISOString();
+      const changed: CrmOpportunityRecord = { ...current, pipelineVersion: preview.selection.targetVersion, stageId: stage.id,
+        stageEnteredAt: now, updatedAt: now, revision: current.revision + 1, probability: { source: "stage", value: stage.probability } };
+      await unit.update(changed, current.revision, current.pipelineVersion);
+      await unit.append(id, { revision: changed.revision, actorId: principal.subjectId, at: now,
+        pipelineVersion: changed.pipelineVersion, previousPipelineVersion: current.pipelineVersion,
+        stageId: stage.id, previousStageId: current.stageId, stageName: stage.name, reason: command.reason });
+      return this.record(unit, principal, command.operationId, changed, "migrated", payload);
+    }, "business", "migrate");
+  }
+
   close(principal: CorePrincipal, customerId: string, id: string, input: unknown) {
     const command = CloseCrmOpportunitySchema.parse(input);
     return this.run(principal, customerId, "update", async unit => {
@@ -261,6 +305,32 @@ export class CrmOpportunityService {
         || !await unit.read(original.receipt.opportunityId)) return { status: "unavailable" as const };
       return { status: "recorded" as const, receipt: original.receipt };
     }, "original_receipt");
+  }
+
+  private async resolveMigration(unit: CrmOpportunityUnit, principal: CorePrincipal, id: string,
+    selection: CrmOpportunityMigrationSelection) {
+    const current = await this.current(unit, id, selection.expectedRevision);
+    this.requireOpen(current);
+    if (selection.sourceVersion !== current.pipelineVersion || selection.sourceStageId !== current.stageId)
+      throw new CrmError("revision_conflict", "商机采用的原流程或阶段已变化");
+    const { pipeline } = await unit.configuration();
+    if (selection.targetVersion !== pipeline.version)
+      throw new CrmError("revision_conflict", "当前销售流程已变化，请重新选择阶段");
+    if (pipeline.version <= current.pipelineVersion)
+      throw new CrmError("state_conflict", "商机已使用当前销售流程");
+    const original = await unit.pipeline(current.pipelineVersion);
+    const sourceStage = original.stages.find(item => item.id === current.stageId);
+    const stage = pipeline.stages.find(item => item.id === selection.targetStageId);
+    if (!sourceStage || !stage) throw new CrmError("not_found", "原阶段或目标阶段不可用");
+    const conditions = (stage.requirements ?? []).map(requirement => ({ requirement,
+      status: requirement === "expected_amount" && !unit.fields.readAmount ? "restricted"
+        : isMissing(requirement, current) ? "missing" : "met" }));
+    const projection = { selection, sourceStage: { id: sourceStage.id, name: sourceStage.name },
+      targetStage: { id: stage.id, name: stage.name }, conditions,
+      probability: unit.fields.readProbability ? { before: current.probability, after: stage.probability } : undefined };
+    const preview = CrmOpportunityMigrationPreviewSchema.parse({ ...projection,
+      previewFingerprint: requestFingerprint(["crm-opportunity-migration/v1", principal.tenantId, principal.subjectId, current.customerId, id, projection]) });
+    return { current, stage, preview };
   }
 
   private run<T>(principal: CorePrincipal, customerId: string, action: CrmCustomerExecutionRequest["action"],

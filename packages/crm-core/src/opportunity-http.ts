@@ -4,7 +4,8 @@ import {
   CreateCrmOpportunitySchema, UpdateCrmOpportunitySchema, MoveCrmOpportunitySchema, CrmOpportunityCreateOptionsSchema,
   CrmOpportunityDetailSchema, CrmOpportunityListQuerySchema, CrmOpportunityListSchema, CrmOpportunityReceiptLookupSchema,
   CrmOpportunityReceiptSchema, CrmOpportunityTimelineQuerySchema, CrmOpportunityTimelineSchema,
-  CloseCrmOpportunitySchema, ReopenCrmOpportunitySchema, CrmOpportunityCloseHistorySchema
+  CloseCrmOpportunitySchema, ReopenCrmOpportunitySchema, CrmOpportunityCloseHistorySchema,
+  CrmOpportunityMigrationPreviewSchema, PreviewCrmOpportunityMigrationSchema, MigrateCrmOpportunitySchema
 } from "./opportunity-contracts";
 
 const customer = z.object({ customerId: CrmIdSchema }).strict();
@@ -28,6 +29,10 @@ export const CRM_OPPORTUNITY_HTTP = {
     summary: "按修订编辑在途商机", body: UpdateCrmOpportunitySchema, response: CrmOpportunityReceiptSchema },
   opportunityMove: { ...write, path: `${base}/records/:opportunityId/move`, params: opportunity,
     summary: "验证条件后推进或调整商机阶段", body: MoveCrmOpportunitySchema, response: CrmOpportunityReceiptSchema },
+  opportunityMigrationPreview: { ...write, permission: "migrate", path: `${base}/records/:opportunityId/migration-preview`, params: opportunity,
+    summary: "预览本笔商机的流程版本迁移及进入条件", body: PreviewCrmOpportunityMigrationSchema, response: CrmOpportunityMigrationPreviewSchema },
+  opportunityMigrate: { ...write, permission: "migrate", path: `${base}/records/:opportunityId/migrate`, params: opportunity,
+    summary: "按原预览和当前商机修订迁移流程版本", body: MigrateCrmOpportunitySchema, response: CrmOpportunityReceiptSchema },
   opportunityClose: { ...write, permission: "close", path: `${base}/records/:opportunityId/close`, params: opportunity,
     summary: "关闭商机并冻结赢单或失单原结果", body: CloseCrmOpportunitySchema, response: CrmOpportunityReceiptSchema },
   opportunityReopen: { ...write, permission: "reopen", path: `${base}/records/:opportunityId/reopen`, params: opportunity,

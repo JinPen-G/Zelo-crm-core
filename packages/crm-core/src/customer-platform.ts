@@ -20,11 +20,16 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
       const lease = await input.principals.lock(transaction, request.principal, request.principal.tenantId);
       const lifecycle = request.opportunityLifecycle;
       if (lifecycle !== undefined && (resource !== "opportunity" || request.purpose !== "business"
-        || !["close", "reopen", "history"].includes(lifecycle) || request.action !== (lifecycle === "history" ? "read" : "update")))
+        || !["close", "reopen", "history", "migration-preview", "migrate"].includes(lifecycle)
+        || request.action !== (lifecycle === "history" || lifecycle === "migration-preview" ? "read" : "update")))
         throw new CrmError("denied", "CRM 商机操作与授权入口不匹配");
-      const action = lifecycle === "close" || lifecycle === "reopen" ? lifecycle : request.action;
+      const migration = lifecycle === "migrate" || lifecycle === "migration-preview";
+      const action = migration ? "migrate" : lifecycle === "close" || lifecycle === "reopen" ? lifecycle : request.action;
       const permissions = ["crm:customer:read", ...(resource === "access" ? ["crm:access:manage"] :
         [`crm:${resource}:${action}`, `crm:${resource}:read`]), ...additionalPermissions];
+      const hasPermissions = (user: SystemUserRow) => permissions.every(permission =>
+        migration && permission === "crm:opportunity:migrate" ? user.permissions.includes(permission)
+          : hasEffectivePermission(user.permissions, permission));
       const canManageGrants = (user: SystemUserRow) => resource !== "access" || (user.permissions.includes("crm:access:manage")
         && (user.isPlatformAdmin || user.dataScope === "all" && hasEffectivePermission(user.permissions, "system:user:manage")));
       const profile = (user: SystemUserRow, binding: CoreBinding): CrmCustomerProfileRead | undefined => {
@@ -36,7 +41,7 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
       const verify = async (again: boolean) => {
         const user = await lease.revalidate();
         if (user.isSaasAdmin || !["own", "all"].includes(user.dataScope)
-          || !canManageGrants(user) || permissions.some(permission => !hasEffectivePermission(user.permissions, permission)))
+          || !canManageGrants(user) || !hasPermissions(user))
           throw new CrmError("denied", "当前账号缺少客户操作权限或可用的本人数据范围");
         if (request.purpose === "business") {
           await input.access.requireMember(transaction, user, CRM_CORE_ID);
@@ -58,14 +63,14 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
           || resource === "attachment" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.6" })
           || resource === "access" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.7" })
           || resource === "opportunity" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.9" })
-          || lifecycle && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.10" })
+          || lifecycle && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: migration ? "0.1.11" : "0.1.10" })
           || again && (!original || original.bindingId !== binding.bindingId || original.revision !== binding.revision || original.dataVersion !== binding.dataVersion))
           throw new CrmError("denied", "CRM 原绑定已变化或数据版本不可读");
         original = binding;
         // 当前会话租约在Core校验后再次检查，时间到期不能因已持行锁而继续释放资料。
         const current = await lease.revalidate();
         if (current.isSaasAdmin || current.dataScope !== user.dataScope
-          || !canManageGrants(current) || permissions.some(permission => !hasEffectivePermission(current.permissions, permission)))
+          || !canManageGrants(current) || !hasPermissions(current))
           throw new CrmError("denied", "CRM 客户授权已变化");
         const explicit = (action: string) => current.permissions.includes(`crm:opportunity:${action}`);
         const opportunityFields = resource === "opportunity" ? {

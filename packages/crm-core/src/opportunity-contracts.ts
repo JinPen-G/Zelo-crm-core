@@ -1,7 +1,7 @@
 /** 商机的正向金额使用十进制字符串，未填值与零值分开。 */
 import { z } from "zod";
 import { CrmIdSchema, CrmMemberIdSchema, CrmRevisionSchema } from "./contract-values";
-import { CrmCurrencySchema, CrmStageSchema } from "./contracts";
+import { CrmCurrencySchema, CrmStageRequirementSchema, CrmStageSchema } from "./contracts";
 
 const title = z.string().trim().min(1).max(160);
 const reason = z.string().trim().min(1).max(240);
@@ -61,6 +61,23 @@ export const CloseCrmOpportunitySchema = z.discriminatedUnion("outcome", [
 ]);
 export const ReopenCrmOpportunitySchema = existing.extend({ closeId: CrmIdSchema, expectedPipelineVersion: CrmRevisionSchema,
   stageId: CrmIdSchema, reason, basis: z.enum(["correction", "resumed_purchase"]), probabilityOverride: probabilityOverride.optional() });
+const migrationSelection = z.object({
+  expectedRevision: CrmRevisionSchema, sourceVersion: CrmRevisionSchema, sourceStageId: CrmIdSchema,
+  targetVersion: CrmRevisionSchema, targetStageId: CrmIdSchema
+}).strict();
+export const PreviewCrmOpportunityMigrationSchema = migrationSelection;
+const migrationStage = z.object({ id: CrmIdSchema, name: z.string().min(1).max(80) }).strict();
+const previewFingerprint = z.string().regex(/^[a-f0-9]{64}$/);
+export const CrmOpportunityMigrationPreviewSchema = z.object({
+  selection: migrationSelection, sourceStage: migrationStage, targetStage: migrationStage,
+  conditions: z.array(z.object({ requirement: CrmStageRequirementSchema,
+    status: z.enum(["met", "missing", "restricted"]) }).strict()).max(2),
+  probability: z.object({ before: probability, after: percentage }).strict().optional(),
+  previewFingerprint
+}).strict();
+export const MigrateCrmOpportunitySchema = operation.extend({ selection: migrationSelection, previewFingerprint, reason });
+type CrmOpportunityMigrationPreview = z.infer<typeof CrmOpportunityMigrationPreviewSchema>;
+export type CrmOpportunityMigrationSelection = CrmOpportunityMigrationPreview["selection"];
 const closeSnapshot = z.object({
   id: CrmIdSchema, revision: CrmRevisionSchema, opportunityId: CrmIdSchema, customerId: CrmIdSchema,
   date: CrmOpportunityDateSchema, timeZone: z.string().min(1).max(80), recordedAt: z.string().datetime(),
@@ -114,7 +131,7 @@ export const CrmOpportunityCreateOptionsSchema = z.object({
 }).strict();
 export const CrmOpportunityReceiptSchema = z.object({
   opportunityId: CrmIdSchema, customerId: CrmIdSchema, operationId: CrmIdSchema, revision: CrmRevisionSchema,
-  action: z.enum(["created", "updated", "moved", "closed", "reopened"])
+  action: z.enum(["created", "updated", "moved", "closed", "reopened", "migrated"])
 }).strict();
 export type CrmOpportunityReceipt = z.infer<typeof CrmOpportunityReceiptSchema>;
 export const CrmOpportunityReceiptLookupSchema = z.discriminatedUnion("status", [
@@ -128,6 +145,7 @@ export const CRM_OPPORTUNITY_PERMISSIONS = [
   { resource: "opportunity", action: "update", name: "编辑及推进获权商机" },
   { resource: "opportunity", action: "close", name: "记录商机赢单或失单" },
   { resource: "opportunity", action: "reopen", name: "重新打开已关闭商机" },
+  { resource: "opportunity", action: "migrate", name: "逐笔迁移开放商机的流程版本" },
   { resource: "opportunity", action: "stage-redirect", name: "回退或跳转获权商机阶段" },
   { resource: "opportunity", action: "amount-read", name: "读取商机预计金额" },
   { resource: "opportunity", action: "amount-write", name: "编辑商机预计金额" },
