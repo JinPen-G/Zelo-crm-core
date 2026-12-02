@@ -95,6 +95,27 @@ export class CrmController {
       return this.opportunityRuntime().receipt(who, customerId, operationId);
     });
   }
+  @Post(CRM_HTTP.opportunityClose.path) @HttpCode(200)
+  opportunityClose(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => {
+      const { customerId, opportunityId } = CRM_HTTP.opportunityClose.params.parse(params);
+      return this.opportunityRuntime().close(who, customerId, opportunityId, body);
+    });
+  }
+  @Post(CRM_HTTP.opportunityReopen.path) @HttpCode(200)
+  opportunityReopen(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => {
+      const { customerId, opportunityId } = CRM_HTTP.opportunityReopen.params.parse(params);
+      return this.opportunityRuntime().reopen(who, customerId, opportunityId, body);
+    });
+  }
+  @Post(CRM_HTTP.opportunityCloseHistory.path) @HttpCode(200)
+  opportunityCloseHistory(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => {
+      const { customerId, opportunityId } = CRM_HTTP.opportunityCloseHistory.params.parse(params);
+      return this.opportunityRuntime().closeHistory(who, customerId, opportunityId, body);
+    });
+  }
   private accessRuntime() {
     if (!this.customerAccess) throw new ServiceUnavailableException("当前宿主未装配客户授权");
     return this.customerAccess;

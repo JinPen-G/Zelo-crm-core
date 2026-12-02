@@ -6,8 +6,8 @@ import { CRM_CORE_ID, CrmError } from "./contracts";
 import type { CrmCustomerAccess, CrmCustomerExecutionRequest } from "./customer-ports";
 import { MysqlCrmCustomerRepository } from "./customer-mysql";
 import { createMysqlCrmRepository } from "./mysql";
-import { CrmOpportunityRecordSchema, CrmOpportunityStageEventSchema, CrmOpportunityReceiptSchema,
-  type CrmOpportunityRecord, type CrmOpportunityStageEvent } from "./opportunity-contracts";
+import { CrmOpportunityRecordSchema, CrmOpportunityStageEventSchema, CrmOpportunityReceiptSchema, CrmOpportunityCloseRecordSchema,
+  type CrmOpportunityRecord, type CrmOpportunityStageEvent, type CrmOpportunityCloseRecord } from "./opportunity-contracts";
 import type { CrmOpportunityExecution, CrmOpportunityFieldAccess, CrmOpportunityUnit, CrmStoredOpportunityReceipt } from "./opportunity-service";
 
 type ValueRow = { id: string; revision: number | bigint; pipelineVersion: number | bigint; value: unknown };
@@ -24,7 +24,7 @@ class MysqlOpportunityUnit implements CrmOpportunityUnit {
   async configuration() {
     const settings = await this.settingsStore().settings();
     if (!settings) throw new CrmError("not_initialized", "CRM 尚未完成首次设置");
-    return { pipeline: await this.pipeline(settings.pipelineVersion), defaultCurrency: settings.defaultCurrency };
+    return { pipeline: await this.pipeline(settings.pipelineVersion), defaultCurrency: settings.defaultCurrency, timeZone: settings.timeZone };
   }
   async pipeline(version: number) {
     const value = await this.settingsStore().pipeline(version);
@@ -34,6 +34,8 @@ class MysqlOpportunityUnit implements CrmOpportunityUnit {
   private validate(value: CrmOpportunityRecord) {
     if (value.customerId !== this.customerId || value.ownerId !== this.ownerId)
       throw new CrmError("denied", "商机与当前客户或负责人不符");
+    if ((value.status === "open") !== (value.currentCloseId === undefined))
+      throw new CrmError("state_conflict", "商机状态与当前关闭结果不一致");
   }
   private decode(row: ValueRow) {
     const value = CrmOpportunityRecordSchema.parse(json(row.value));
@@ -73,13 +75,13 @@ class MysqlOpportunityUnit implements CrmOpportunityUnit {
       VALUES (${this.tenantId},${value.id},${value.customerId},${value.ownerId},${value.pipelineVersion},${value.revision},${JSON.stringify(value)})`;
     if (written !== 1) throw new CrmError("state_conflict", "未能保存商机");
   }
-  async update(record: CrmOpportunityRecord, expectedRevision: number) {
+  async update(record: CrmOpportunityRecord, expectedRevision: number, oldPipelineVersion = record.pipelineVersion) {
     const value = CrmOpportunityRecordSchema.parse(record);
     this.validate(value);
     if (value.revision !== expectedRevision + 1) throw new CrmError("revision_conflict", "商机修订无效");
-    const changed = await this.tx.$executeRaw`UPDATE crm_opportunities SET revision=${value.revision},value=${JSON.stringify(value)}
+    const changed = await this.tx.$executeRaw`UPDATE crm_opportunities SET revision=${value.revision},pipeline_version=${value.pipelineVersion},value=${JSON.stringify(value)}
       WHERE tenant_id=${this.tenantId} AND customer_id=${value.customerId} AND owner_id=${value.ownerId} AND id=${value.id}
-      AND pipeline_version=${value.pipelineVersion} AND revision=${expectedRevision}`;
+      AND pipeline_version=${oldPipelineVersion} AND revision=${expectedRevision}`;
     if (changed !== 1) throw new CrmError("revision_conflict", "商机当前状态或修订已变化");
   }
   async append(id: string, event: CrmOpportunityStageEvent) {
@@ -87,6 +89,32 @@ class MysqlOpportunityUnit implements CrmOpportunityUnit {
     const inserted = await this.tx.$executeRaw`INSERT INTO crm_opportunity_stage_events (tenant_id,opportunity_id,revision,value)
       VALUES (${this.tenantId},${id},${value.revision},${JSON.stringify(value)})`;
     if (inserted !== 1) throw new CrmError("state_conflict", "未能保存商机阶段历史");
+  }
+  async saveClose(input: CrmOpportunityCloseRecord) {
+    const value = CrmOpportunityCloseRecordSchema.parse(input);
+    if (value.customerId !== this.customerId || value.ownerId !== this.ownerId || value.actorId !== this.ownerId)
+      throw new CrmError("denied", "关闭快照与当前商机归属不一致");
+    const inserted = await this.tx.$executeRaw`INSERT INTO crm_opportunity_close_results (tenant_id,opportunity_id,id,revision,value)
+      VALUES (${this.tenantId},${value.opportunityId},${value.id},${value.revision},${JSON.stringify(value)})`;
+    if (inserted !== 1) throw new CrmError("state_conflict", "未能保存商机关闭快照");
+  }
+  private closeValue(opportunityId: string, row: { id: string; revision: number | bigint; value: unknown }) {
+    const value = CrmOpportunityCloseRecordSchema.parse(json(row.value));
+    if (value.id !== row.id || value.revision !== Number(row.revision) || value.opportunityId !== opportunityId || value.customerId !== this.customerId)
+      throw new CrmError("state_conflict", "商机关闭快照与原记录不一致");
+    return value;
+  }
+  async readClose(opportunityId: string, closeId: string) {
+    const rows = await this.tx.$queryRaw<Array<{ id: string; revision: number | bigint; value: unknown }>>`
+      SELECT id,revision,value FROM crm_opportunity_close_results
+      WHERE tenant_id=${this.tenantId} AND opportunity_id=${opportunityId} AND id=${closeId}`;
+    return rows[0] ? this.closeValue(opportunityId, rows[0]) : undefined;
+  }
+  async closeHistory(opportunityId: string, before: number | undefined, limit: number) {
+    const rows = await this.tx.$queryRaw<Array<{ id: string; revision: number | bigint; value: unknown }>>(sql`
+      SELECT id,revision,value FROM crm_opportunity_close_results WHERE tenant_id=${this.tenantId} AND opportunity_id=${opportunityId}
+      ${before !== undefined ? sql`AND revision<${before}` : empty} ORDER BY revision DESC LIMIT ${limit}`);
+    return rows.map(row => this.closeValue(opportunityId, row));
   }
   async original(operationId: string) {
     const rows = await this.tx.$queryRaw<Array<{ opportunityId: string; actorId: string; fingerprint: string; result: unknown }>>`

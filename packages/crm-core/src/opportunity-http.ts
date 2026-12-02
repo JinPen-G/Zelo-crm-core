@@ -3,7 +3,8 @@ import { CrmIdSchema } from "./contract-values";
 import {
   CreateCrmOpportunitySchema, UpdateCrmOpportunitySchema, MoveCrmOpportunitySchema, CrmOpportunityCreateOptionsSchema,
   CrmOpportunityDetailSchema, CrmOpportunityListQuerySchema, CrmOpportunityListSchema, CrmOpportunityReceiptLookupSchema,
-  CrmOpportunityReceiptSchema, CrmOpportunityTimelineQuerySchema, CrmOpportunityTimelineSchema
+  CrmOpportunityReceiptSchema, CrmOpportunityTimelineQuerySchema, CrmOpportunityTimelineSchema,
+  CloseCrmOpportunitySchema, ReopenCrmOpportunitySchema, CrmOpportunityCloseHistorySchema
 } from "./opportunity-contracts";
 
 const customer = z.object({ customerId: CrmIdSchema }).strict();
@@ -27,6 +28,12 @@ export const CRM_OPPORTUNITY_HTTP = {
     summary: "按修订编辑在途商机", body: UpdateCrmOpportunitySchema, response: CrmOpportunityReceiptSchema },
   opportunityMove: { ...write, path: `${base}/records/:opportunityId/move`, params: opportunity,
     summary: "验证条件后推进或调整商机阶段", body: MoveCrmOpportunitySchema, response: CrmOpportunityReceiptSchema },
+  opportunityClose: { ...write, permission: "close", path: `${base}/records/:opportunityId/close`, params: opportunity,
+    summary: "关闭商机并冻结赢单或失单原结果", body: CloseCrmOpportunitySchema, response: CrmOpportunityReceiptSchema },
+  opportunityReopen: { ...write, permission: "reopen", path: `${base}/records/:opportunityId/reopen`, params: opportunity,
+    summary: "引用原关闭结果并在当前流程重开", body: ReopenCrmOpportunitySchema, response: CrmOpportunityReceiptSchema },
+  opportunityCloseHistory: { ...read, method: "POST", path: `${base}/records/:opportunityId/close-history`, params: opportunity,
+    summary: "查看商机历次关闭快照", body: CrmOpportunityTimelineQuerySchema, response: CrmOpportunityCloseHistorySchema },
   opportunityReceipt: { ...read, purpose: "original_receipt", method: "GET", path: `${base}/operations/:operationId`,
     params: customer.extend({ operationId: CrmIdSchema }), summary: "核对本人商机原操作", response: CrmOpportunityReceiptLookupSchema }
 } as const;

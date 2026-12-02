@@ -18,8 +18,13 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
         || !["business", "original_receipt"].includes(request.purpose) || request.purpose === "original_receipt" && request.action !== "read")
         throw new CrmError("denied", "CRM 客户操作不符合已登记动作");
       const lease = await input.principals.lock(transaction, request.principal, request.principal.tenantId);
+      const lifecycle = request.opportunityLifecycle;
+      if (lifecycle !== undefined && (resource !== "opportunity" || request.purpose !== "business"
+        || !["close", "reopen", "history"].includes(lifecycle) || request.action !== (lifecycle === "history" ? "read" : "update")))
+        throw new CrmError("denied", "CRM 商机操作与授权入口不匹配");
+      const action = lifecycle === "close" || lifecycle === "reopen" ? lifecycle : request.action;
       const permissions = ["crm:customer:read", ...(resource === "access" ? ["crm:access:manage"] :
-        [`crm:${resource}:${request.action}`, `crm:${resource}:read`]), ...additionalPermissions];
+        [`crm:${resource}:${action}`, `crm:${resource}:read`]), ...additionalPermissions];
       const canManageGrants = (user: SystemUserRow) => resource !== "access" || (user.permissions.includes("crm:access:manage")
         && (user.isPlatformAdmin || user.dataScope === "all" && hasEffectivePermission(user.permissions, "system:user:manage")));
       const profile = (user: SystemUserRow, binding: CoreBinding): CrmCustomerProfileRead | undefined => {
@@ -53,6 +58,7 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
           || resource === "attachment" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.6" })
           || resource === "access" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.7" })
           || resource === "opportunity" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.9" })
+          || lifecycle && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.10" })
           || again && (!original || original.bindingId !== binding.bindingId || original.revision !== binding.revision || original.dataVersion !== binding.dataVersion))
           throw new CrmError("denied", "CRM 原绑定已变化或数据版本不可读");
         original = binding;

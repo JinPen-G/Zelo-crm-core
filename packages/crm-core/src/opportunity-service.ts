@@ -5,8 +5,10 @@ import { requestFingerprint } from "@rental-os/platform-contracts/request-finger
 import { CrmError, CrmIdSchema, type CrmPipeline } from "./contracts";
 import {
   CreateCrmOpportunitySchema, UpdateCrmOpportunitySchema, MoveCrmOpportunitySchema, CrmOpportunityStageEventSchema,
+  CloseCrmOpportunitySchema, ReopenCrmOpportunitySchema, CrmOpportunityCloseRecordSchema,
   CrmOpportunityListQuerySchema, CrmOpportunityTimelineQuerySchema, CrmOpportunityRecordSchema,
-  type CrmOpportunityRecord, type CrmOpportunityAccessFields, type CrmOpportunityReceipt, type CrmOpportunityStageEvent
+  type CrmOpportunityRecord, type CrmOpportunityAccessFields, type CrmOpportunityReceipt, type CrmOpportunityStageEvent,
+  type CrmOpportunityCloseRecord
 } from "./opportunity-contracts";
 import type { CrmCustomerExecutionRequest } from "./customer-ports";
 
@@ -14,14 +16,17 @@ export type CrmOpportunityFieldAccess = CrmOpportunityAccessFields;
 export type CrmStoredOpportunityReceipt = { receipt: CrmOpportunityReceipt; fingerprint: string; actorId: string };
 export interface CrmOpportunityUnit {
   fields: CrmOpportunityFieldAccess;
-  configuration(): Promise<{ pipeline: CrmPipeline; defaultCurrency: import("./contracts").CrmSettings["defaultCurrency"] }>;
+  configuration(): Promise<{ pipeline: CrmPipeline; defaultCurrency: import("./contracts").CrmSettings["defaultCurrency"]; timeZone: string }>;
   pipeline(version: number): Promise<CrmPipeline>;
   read(id: string): Promise<CrmOpportunityRecord | undefined>;
   list(after: string | undefined, limit: number): Promise<CrmOpportunityRecord[]>;
   timeline(id: string, before: number | undefined, limit: number): Promise<CrmOpportunityStageEvent[]>;
   insert(value: CrmOpportunityRecord): Promise<void>;
-  update(value: CrmOpportunityRecord, expectedRevision: number): Promise<void>;
+  update(value: CrmOpportunityRecord, expectedRevision: number, oldPipelineVersion?: number): Promise<void>;
   append(id: string, event: CrmOpportunityStageEvent): Promise<void>;
+  saveClose(value: CrmOpportunityCloseRecord): Promise<void>;
+  readClose(opportunityId: string, closeId: string): Promise<CrmOpportunityCloseRecord | undefined>;
+  closeHistory(opportunityId: string, before: number | undefined, limit: number): Promise<CrmOpportunityCloseRecord[]>;
   original(operationId: string): Promise<CrmStoredOpportunityReceipt | undefined>;
   saveOriginal(original: CrmStoredOpportunityReceipt): Promise<void>;
 }
@@ -41,7 +46,21 @@ function checkDate(date: string | null | undefined) {
   if (date == null) return;
   const parsed = new Date(`${date}T00:00:00.000Z`);
   if (date.startsWith("0000") || !Number.isFinite(parsed.valueOf()) || parsed.toISOString().slice(0, 10) !== date)
-    throw new CrmError("state_conflict", "预计成交日期无效");
+    throw new CrmError("state_conflict", "商机日期无效");
+}
+function tenantDate(date: Date, timeZone: string) {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(date);
+  const part = (key: Intl.DateTimeFormatPartTypes) => parts.find(item => item.type === key)?.value;
+  return `${part("year")?.padStart(4, "0")}-${part("month")}-${part("day")}`;
+}
+function projectedClose(value: CrmOpportunityCloseRecord, fields: CrmOpportunityAccessFields) {
+  if (fields.readAmount) return value;
+  if (value.outcome === "won") {
+    const { expectedAmount: _estimate, amount: _amount, zeroReason: _zero, ...rest } = value;
+    return rest;
+  }
+  const { expectedAmount: _estimate, ...rest } = value;
+  return rest;
 }
 function enteredStage(pipeline: CrmPipeline, id: string, value: Pick<CrmOpportunityRecord, "expectedAmount" | "expectedCloseDate">) {
   const index = pipeline.stages.findIndex(stage => stage.id === id), stage = pipeline.stages[index];
@@ -57,8 +76,8 @@ export class CrmOpportunityService {
 
   options(principal: CorePrincipal, customerId: string) {
     return this.run(principal, customerId, "read", async unit => {
-      const { pipeline, defaultCurrency } = await unit.configuration();
-      return { pipeline: projectedPipeline(pipeline, unit.fields), defaultCurrency, fields: unit.fields };
+      const { pipeline, defaultCurrency, timeZone } = await unit.configuration();
+      return { pipeline: projectedPipeline(pipeline, unit.fields), defaultCurrency, fields: unit.fields, today: tenantDate(this.clock(), timeZone) };
     });
   }
   list(principal: CorePrincipal, customerId: string, input: unknown) {
@@ -72,14 +91,23 @@ export class CrmOpportunityService {
     return this.run(principal, customerId, "read", async unit => {
       const value = await this.current(unit, id);
       const pipeline = await unit.pipeline(value.pipelineVersion);
-      return { opportunity: projected(value, unit.fields), pipeline: projectedPipeline(pipeline, unit.fields), fields: unit.fields };
+      const { pipeline: active, timeZone } = await unit.configuration();
+      return { opportunity: projected(value, unit.fields), pipeline: projectedPipeline(pipeline, unit.fields),
+        currentPipeline: projectedPipeline(active, unit.fields), fields: unit.fields, today: tenantDate(this.clock(), timeZone) };
     });
   }
   timeline(principal: CorePrincipal, customerId: string, id: string, input: unknown) {
     const { before, limit } = CrmOpportunityTimelineQuerySchema.parse(input);
     return this.run(principal, customerId, "read", async unit => {
       await this.current(unit, id);
-      const events = await unit.timeline(id, before, limit + 1), entries = events.slice(0, limit);
+      const events = await unit.timeline(id, before, limit + 1), entries = [];
+      const versions = new Map<number, CrmPipeline>();
+      for (const event of events.slice(0, limit)) {
+        if (event.stageName) { entries.push(event); continue; }
+        const pipeline = versions.get(event.pipelineVersion) ?? await unit.pipeline(event.pipelineVersion);
+        versions.set(event.pipelineVersion, pipeline);
+        entries.push({ ...event, stageName: pipeline.stages.find(stage => stage.id === event.stageId)?.name });
+      }
       return { entries, next: events.length > limit ? entries.at(-1)?.revision : undefined };
     });
   }
@@ -90,16 +118,17 @@ export class CrmOpportunityService {
       if (previous) return previous;
       this.checkWrites(unit, command.expectedAmount, undefined);
       checkDate(command.expectedCloseDate);
-      const { pipeline } = await unit.configuration();
+      const { pipeline, timeZone } = await unit.configuration();
       if (pipeline.version !== command.expectedPipelineVersion) throw new CrmError("revision_conflict", "销售流程已发布新版本，请刷新后建档");
       const fields = { expectedAmount: command.expectedAmount ?? null, expectedCloseDate: command.expectedCloseDate ?? null };
       const { stage } = enteredStage(pipeline, pipeline.stages[0].id, fields);
-      const now = this.clock().toISOString();
+      const createdAt = this.clock(), now = createdAt.toISOString();
       const value = CrmOpportunityRecordSchema.parse({ ...fields, id: this.id(), customerId, ownerId: principal.subjectId,
         title: command.title, pipelineVersion: pipeline.version, stageId: stage.id, stageEnteredAt: now,
-        probability: { source: "stage", value: stage.probability }, revision: 1, createdAt: now, updatedAt: now });
+        probability: { source: "stage", value: stage.probability }, revision: 1, createdAt: now, updatedAt: now,
+        createdLocalDate: tenantDate(createdAt, timeZone) });
       await unit.insert(value);
-      await unit.append(value.id, { revision: 1, actorId: value.ownerId, at: now, pipelineVersion: pipeline.version, stageId: stage.id });
+      await unit.append(value.id, { revision: 1, actorId: value.ownerId, at: now, pipelineVersion: pipeline.version, stageId: stage.id, stageName: stage.name });
       return this.record(unit, principal, command.operationId, value, "created", command);
     });
   }
@@ -113,6 +142,7 @@ export class CrmOpportunityService {
       this.checkWrites(unit, command.expectedAmount, command.probabilityOverride);
       checkDate(command.expectedCloseDate);
       const current = await this.current(unit, id, command.expectedRevision);
+      this.requireOpen(current);
       const fields = {
         expectedAmount: command.expectedAmount === undefined ? current.expectedAmount : command.expectedAmount,
         expectedCloseDate: command.expectedCloseDate === undefined ? current.expectedCloseDate : command.expectedCloseDate
@@ -134,6 +164,7 @@ export class CrmOpportunityService {
       if (previous) return previous;
       this.checkWrites(unit, undefined, command.probabilityOverride);
       const current = await this.current(unit, id, command.expectedRevision), pipeline = await unit.pipeline(current.pipelineVersion);
+      this.requireOpen(current);
       const currentIndex = pipeline.stages.findIndex(stage => stage.id === current.stageId);
       const { stage, index } = enteredStage(pipeline, command.stageId, current);
       if (index === currentIndex) throw new CrmError("state_conflict", "目标阶段与当前阶段相同");
@@ -145,9 +176,82 @@ export class CrmOpportunityService {
       const moved = { ...current, probability, stageId: stage.id, stageEnteredAt: now, updatedAt: now, revision: current.revision + 1 };
       await unit.update(moved, current.revision);
       await unit.append(id, CrmOpportunityStageEventSchema.parse({ revision: moved.revision, actorId: principal.subjectId, at: now,
-        pipelineVersion: current.pipelineVersion, previousStageId: current.stageId, stageId: stage.id, reason: command.reason }));
+        pipelineVersion: current.pipelineVersion, previousStageId: current.stageId, stageId: stage.id, stageName: stage.name, reason: command.reason }));
       return this.record(unit, principal, command.operationId, moved, "moved", payload);
     });
+  }
+  close(principal: CorePrincipal, customerId: string, id: string, input: unknown) {
+    const command = CloseCrmOpportunitySchema.parse(input);
+    return this.run(principal, customerId, "update", async unit => {
+      CrmIdSchema.parse(id);
+      const payload = [id, command];
+      const prior = await this.previous(unit, principal, customerId, command.operationId, "closed", payload);
+      if (prior) return prior;
+      const value = await this.current(unit, id, command.expectedRevision);
+      this.requireOpen(value);
+      checkDate(command.date);
+      const now = this.clock(), { timeZone } = await unit.configuration();
+      const createdDate = value.createdLocalDate ?? tenantDate(new Date(value.createdAt), timeZone);
+      if (command.date < createdDate || command.date > tenantDate(now, timeZone))
+        throw new CrmError("state_conflict", "关闭日期必须介于商机建档日与当前租户日期之间");
+      if (command.outcome === "won") {
+        this.checkWrites(unit, command.amount, undefined);
+        const zero = /^0(?:\.0{1,2})?$/.test(command.amount.value);
+        if (zero !== Boolean(command.zeroReason)) throw new CrmError("state_conflict", "零成交金额须填写原因，正金额无需零额原因");
+      }
+      const stage = (await unit.pipeline(value.pipelineVersion)).stages.find(item => item.id === value.stageId);
+      if (!stage) throw new CrmError("state_conflict", "商机原阶段不可用");
+      const revision = value.revision + 1, recordedAt = now.toISOString(), closeId = CrmIdSchema.parse(this.id());
+      const base = { id: closeId, revision, opportunityId: id, customerId, date: command.date, recordedAt, timeZone,
+        actorId: principal.subjectId, ownerId: value.ownerId, pipelineVersion: value.pipelineVersion, stageId: value.stageId,
+        stageName: stage.name, expectedAmount: value.expectedAmount, expectedCloseDate: value.expectedCloseDate };
+      const snapshot = CrmOpportunityCloseRecordSchema.parse(command.outcome === "won"
+        ? { ...base, outcome: "won", amount: command.amount, zeroReason: command.zeroReason, evidence: command.evidence }
+        : { ...base, outcome: "lost", reason: command.reason, competitor: command.competitor, note: command.note });
+      const changed: CrmOpportunityRecord = { ...value, revision, updatedAt: recordedAt, status: command.outcome, currentCloseId: closeId };
+      await unit.saveClose(snapshot);
+      await unit.update(changed, value.revision);
+      return this.record(unit, principal, command.operationId, changed, "closed", payload);
+    }, "business", "close");
+  }
+  reopen(principal: CorePrincipal, customerId: string, id: string, input: unknown) {
+    const command = ReopenCrmOpportunitySchema.parse(input);
+    return this.run(principal, customerId, "update", async unit => {
+      CrmIdSchema.parse(id);
+      const payload = [id, command];
+      const prior = await this.previous(unit, principal, customerId, command.operationId, "reopened", payload);
+      if (prior) return prior;
+      const value = await this.current(unit, id, command.expectedRevision);
+      if (value.status === "open" || value.currentCloseId !== command.closeId)
+        throw new CrmError("state_conflict", "商机当前关闭结果已变化");
+      const closure = await unit.readClose(id, command.closeId);
+      if (!closure || closure.id !== command.closeId || closure.customerId !== customerId
+        || closure.opportunityId !== id || closure.revision !== value.revision || closure.outcome !== value.status)
+        throw new CrmError("state_conflict", "商机原关闭快照不可用");
+      this.checkWrites(unit, undefined, command.probabilityOverride);
+      const { pipeline } = await unit.configuration();
+      if (pipeline.version !== command.expectedPipelineVersion)
+        throw new CrmError("revision_conflict", "当前销售流程已变化，请重新选择阶段");
+      const { stage } = enteredStage(pipeline, command.stageId, value);
+      const now = this.clock().toISOString();
+      const probability: CrmOpportunityRecord["probability"] = command.probabilityOverride
+        ? { ...command.probabilityOverride, source: "manual" } : { source: "stage", value: stage.probability };
+      const changed: CrmOpportunityRecord = { ...value, pipelineVersion: pipeline.version, stageId: stage.id, stageEnteredAt: now,
+        updatedAt: now, status: "open", currentCloseId: undefined, probability, revision: value.revision + 1 };
+      await unit.update(changed, value.revision, value.pipelineVersion);
+      await unit.append(id, { revision: changed.revision, actorId: principal.subjectId, at: now, pipelineVersion: pipeline.version,
+        previousPipelineVersion: value.pipelineVersion, previousStageId: value.stageId, stageId: stage.id, stageName: stage.name,
+        reason: command.reason, reopenedCloseId: closure.id, reopenBasis: command.basis });
+      return this.record(unit, principal, command.operationId, changed, "reopened", payload);
+    }, "business", "reopen");
+  }
+  closeHistory(principal: CorePrincipal, customerId: string, id: string, input: unknown) {
+    const { before, limit } = CrmOpportunityTimelineQuerySchema.parse(input);
+    return this.run(principal, customerId, "read", async unit => {
+      await this.current(unit, id);
+      const rows = await unit.closeHistory(id, before, limit + 1), entries = rows.slice(0, limit).map(row => projectedClose(row, unit.fields));
+      return { entries, next: rows.length > limit ? entries.at(-1)?.revision : undefined };
+    }, "business", "history");
   }
   receipt(principal: CorePrincipal, customerId: string, operationId: string) {
     CrmIdSchema.parse(operationId);
@@ -160,10 +264,11 @@ export class CrmOpportunityService {
   }
 
   private run<T>(principal: CorePrincipal, customerId: string, action: CrmCustomerExecutionRequest["action"],
-    work: (unit: CrmOpportunityUnit) => Promise<T>, purpose: CrmCustomerExecutionRequest["purpose"] = "business") {
+    work: (unit: CrmOpportunityUnit) => Promise<T>, purpose: CrmCustomerExecutionRequest["purpose"] = "business",
+    opportunityLifecycle?: CrmCustomerExecutionRequest["opportunityLifecycle"]) {
     CrmIdSchema.parse(customerId);
     if (principal.audience !== "operator") throw new CrmError("denied", "商机只接受租户后台身份");
-    return this.execution.run({ principal, action, mutation: action !== "read", purpose }, customerId, work);
+    return this.execution.run({ principal, action, mutation: action !== "read", purpose, opportunityLifecycle }, customerId, work);
   }
   private async current(unit: CrmOpportunityUnit, id: string, revision?: number) {
     const value = await unit.read(CrmIdSchema.parse(id));
@@ -171,6 +276,10 @@ export class CrmOpportunityService {
     if (revision !== undefined && (value.revision !== revision || revision >= Number.MAX_SAFE_INTEGER))
       throw new CrmError("revision_conflict", "商机已变化，请重新读取");
     return value;
+  }
+  private requireOpen(value: CrmOpportunityRecord) {
+    if (value.status !== "open" || value.currentCloseId !== undefined)
+      throw new CrmError("state_conflict", "关闭后的商机须先重开才能修改销售资料");
   }
   private checkWrites(unit: CrmOpportunityUnit, amount: unknown, probability: unknown) {
     if ((amount !== undefined && !unit.fields.writeAmount) || (probability !== undefined && !unit.fields.overrideProbability))

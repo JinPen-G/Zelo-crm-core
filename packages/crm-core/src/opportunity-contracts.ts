@@ -20,6 +20,8 @@ const card = z.object({
   id: CrmIdSchema, customerId: CrmIdSchema, ownerId: CrmMemberIdSchema, title,
   pipelineVersion: CrmRevisionSchema, stageId: CrmIdSchema, stageEnteredAt: z.string().datetime(),
   expectedCloseDate: CrmOpportunityDateSchema.nullable(), revision: CrmRevisionSchema,
+  status: z.enum(["open", "won", "lost"]).default("open"), currentCloseId: CrmIdSchema.optional(),
+  createdLocalDate: CrmOpportunityDateSchema.optional(),
   createdAt: z.string().datetime(), updatedAt: z.string().datetime()
 }).strict();
 export const CrmOpportunityRecordSchema = card.extend({
@@ -49,6 +51,38 @@ export const UpdateCrmOpportunitySchema = existing.extend({
 export const MoveCrmOpportunitySchema = existing.extend({
   stageId: CrmIdSchema, reason, probabilityOverride: probabilityOverride.optional()
 });
+const closeCommand = existing.extend({ date: CrmOpportunityDateSchema });
+export const CloseCrmOpportunitySchema = z.discriminatedUnion("outcome", [
+  closeCommand.extend({ outcome: z.literal("won"), amount: CrmOpportunityAmountSchema, zeroReason: reason.optional(),
+    evidence: z.object({ source: z.string().trim().min(1).max(120), description: reason,
+      verification: z.enum(["reported", "verified"]) }).strict() }),
+  closeCommand.extend({ outcome: z.literal("lost"), reason, competitor: z.string().trim().min(1).max(120).optional(),
+    note: z.string().trim().min(1).max(240).optional() })
+]);
+export const ReopenCrmOpportunitySchema = existing.extend({ closeId: CrmIdSchema, expectedPipelineVersion: CrmRevisionSchema,
+  stageId: CrmIdSchema, reason, basis: z.enum(["correction", "resumed_purchase"]), probabilityOverride: probabilityOverride.optional() });
+const closeSnapshot = z.object({
+  id: CrmIdSchema, revision: CrmRevisionSchema, opportunityId: CrmIdSchema, customerId: CrmIdSchema,
+  date: CrmOpportunityDateSchema, timeZone: z.string().min(1).max(80), recordedAt: z.string().datetime(),
+  actorId: CrmMemberIdSchema, ownerId: CrmMemberIdSchema, pipelineVersion: CrmRevisionSchema,
+  stageId: CrmIdSchema, stageName: z.string().min(1).max(80), expectedCloseDate: CrmOpportunityDateSchema.nullable(),
+  expectedAmount: CrmOpportunityAmountSchema.nullable().optional()
+}).strict();
+const closedWon = closeSnapshot.extend({ outcome: z.literal("won"),
+  amount: CrmOpportunityAmountSchema.optional(), zeroReason: reason.optional(),
+  evidence: z.object({ source: z.string().min(1).max(120), description: reason,
+    verification: z.enum(["reported", "verified"]) }).strict() });
+const closedLost = closeSnapshot.extend({ outcome: z.literal("lost"), reason,
+  competitor: z.string().min(1).max(120).optional(), note: reason.optional() });
+export const CrmOpportunityCloseViewSchema = z.discriminatedUnion("outcome", [closedWon, closedLost]);
+export const CrmOpportunityCloseRecordSchema = z.discriminatedUnion("outcome", [
+  closedWon.extend({ amount: CrmOpportunityAmountSchema, expectedAmount: CrmOpportunityAmountSchema.nullable() }),
+  closedLost.extend({ expectedAmount: CrmOpportunityAmountSchema.nullable() })
+]);
+export type CrmOpportunityCloseRecord = z.infer<typeof CrmOpportunityCloseRecordSchema>;
+export const CrmOpportunityCloseHistorySchema = z.object({
+  entries: z.array(CrmOpportunityCloseViewSchema).max(50), next: CrmRevisionSchema.optional()
+}).strict();
 export const CrmOpportunityListQuerySchema = z.object({
   after: CrmIdSchema.optional(), limit: z.number().int().min(1).max(50).default(20)
 }).strict();
@@ -57,7 +91,9 @@ export const CrmOpportunityListSchema = z.object({
 }).strict();
 export const CrmOpportunityStageEventSchema = z.object({
   revision: CrmRevisionSchema, actorId: CrmMemberIdSchema, at: z.string().datetime(), pipelineVersion: CrmRevisionSchema,
-  previousStageId: CrmIdSchema.optional(), stageId: CrmIdSchema, reason: reason.optional()
+  previousStageId: CrmIdSchema.optional(), stageId: CrmIdSchema, stageName: z.string().min(1).max(80).optional(), reason: reason.optional(),
+  previousPipelineVersion: CrmRevisionSchema.optional(), reopenedCloseId: CrmIdSchema.optional(),
+  reopenBasis: z.enum(["correction", "resumed_purchase"]).optional()
 }).strict();
 export type CrmOpportunityStageEvent = z.infer<typeof CrmOpportunityStageEventSchema>;
 export const CrmOpportunityTimelineSchema = z.object({
@@ -70,14 +106,15 @@ const pipelineView = z.object({ version: CrmRevisionSchema, name: z.string().min
   stages: z.array(CrmStageSchema.extend({ probability: percentage.optional() })).min(1).max(30)
 }).strict();
 export const CrmOpportunityDetailSchema = z.object({
-  opportunity: CrmOpportunitySchema, pipeline: pipelineView, fields: CrmOpportunityAccessFieldsSchema
+  opportunity: CrmOpportunitySchema, pipeline: pipelineView, currentPipeline: pipelineView, fields: CrmOpportunityAccessFieldsSchema,
+  today: CrmOpportunityDateSchema
 }).strict();
 export const CrmOpportunityCreateOptionsSchema = z.object({
-  pipeline: pipelineView, defaultCurrency: CrmCurrencySchema, fields: CrmOpportunityAccessFieldsSchema
+  pipeline: pipelineView, defaultCurrency: CrmCurrencySchema, fields: CrmOpportunityAccessFieldsSchema, today: CrmOpportunityDateSchema
 }).strict();
 export const CrmOpportunityReceiptSchema = z.object({
   opportunityId: CrmIdSchema, customerId: CrmIdSchema, operationId: CrmIdSchema, revision: CrmRevisionSchema,
-  action: z.enum(["created", "updated", "moved"])
+  action: z.enum(["created", "updated", "moved", "closed", "reopened"])
 }).strict();
 export type CrmOpportunityReceipt = z.infer<typeof CrmOpportunityReceiptSchema>;
 export const CrmOpportunityReceiptLookupSchema = z.discriminatedUnion("status", [
@@ -89,6 +126,8 @@ export const CRM_OPPORTUNITY_PERMISSIONS = [
   { resource: "opportunity", action: "read", name: "查看获权商机" },
   { resource: "opportunity", action: "create", name: "在本人负责的客户下新建商机" },
   { resource: "opportunity", action: "update", name: "编辑及推进获权商机" },
+  { resource: "opportunity", action: "close", name: "记录商机赢单或失单" },
+  { resource: "opportunity", action: "reopen", name: "重新打开已关闭商机" },
   { resource: "opportunity", action: "stage-redirect", name: "回退或跳转获权商机阶段" },
   { resource: "opportunity", action: "amount-read", name: "读取商机预计金额" },
   { resource: "opportunity", action: "amount-write", name: "编辑商机预计金额" },

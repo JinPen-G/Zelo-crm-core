@@ -6,9 +6,10 @@ import { useAdminSession } from "@rental-os/platform-admin/runtime";
 import { clearSettingsReference, readSettingsReference, retainSettingsReference } from "@rental-os/platform-admin/forms";
 import { CRM_CORE_ID, CrmCurrencySchema, CrmIdSchema } from "@rental-os/crm-core/contracts";
 import { CreateCrmOpportunitySchema, CrmOpportunityCreateOptionsSchema, CrmOpportunityDetailSchema, CrmOpportunityListSchema,
-  CrmOpportunityReceiptLookupSchema, CrmOpportunityReceiptSchema, CrmOpportunityTimelineSchema,
+  CrmOpportunityReceiptLookupSchema, CrmOpportunityReceiptSchema, CrmOpportunityTimelineSchema, CrmOpportunityCloseHistorySchema,
   MoveCrmOpportunitySchema, UpdateCrmOpportunitySchema } from "@rental-os/crm-core/opportunity-contracts";
 import type { z } from "zod";
+import { CrmOpportunityResolution, type CrmResolutionDraft } from "./opportunity-resolution";
 
 export const crmOpportunityPagePermissions = [{ resource: "customer", action: "read" }, { resource: "opportunity", action: "read" }];
 const storage = () => { try { return window.localStorage; } catch { return undefined; } };
@@ -50,7 +51,8 @@ function Opportunities({ customerId, tenantId, userId }: { customerId: string; t
   const [after, setAfter] = useState<string>(), [selected, setSelected] = useState<string>();
   const [before, setBefore] = useState<number>(), [draft, setDraft] = useState<Draft>();
   const [move, setMove] = useState<{ detail: Detail; stageId?: string; reason: string }>();
-  const can = (action: "create" | "update") => host.canAccess(CRM_CORE_ID, [{ resource: "opportunity", action }]);
+  const [resolution, setResolution] = useState<CrmResolutionDraft>(), [closeBefore, setCloseBefore] = useState<number>();
+  const can = (action: "create" | "update" | "close" | "reopen") => host.canAccess(CRM_CORE_ID, [{ resource: "opportunity", action }]);
   const recordPath = selected ? `${base}/records/${encodeURIComponent(selected)}` : "";
   const list = useQuery({ queryKey: [...queryKey, "list", after], queryFn: async ({ signal }) =>
     CrmOpportunityListSchema.parse(await request(`${base}/query`, { method: "post", data: { after }, signal })), retry: false });
@@ -63,13 +65,15 @@ function Opportunities({ customerId, tenantId, userId }: { customerId: string; t
   }, retry: false });
   const timeline = useQuery({ queryKey: [...queryKey, "timeline", selected, before], enabled: Boolean(selected), queryFn: async ({ signal }) =>
     CrmOpportunityTimelineSchema.parse(await request(`${recordPath}/stages`, { method: "post", data: { before }, signal })), retry: false });
+  const closeHistory = useQuery({ queryKey: [...queryKey, "close-history", selected, closeBefore], enabled: Boolean(selected), queryFn: async ({ signal }) =>
+    CrmOpportunityCloseHistorySchema.parse(await request(`${recordPath}/close-history`, { method: "post", data: { before: closeBefore }, signal })), retry: false });
   useEffect(() => {
     const sync = (event: StorageEvent) => { if (event.key === null || event.key === journalKey) setJournal(refreshJournal()); };
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
   }, [journalKey]);
   const clear = (reference: Reference) => { clearSettingsReference(storage(), journalKey, reference); setJournal(refreshJournal()); };
-  const select = (id: string) => { setSelected(id); setBefore(undefined); };
+  const select = (id: string) => { setSelected(id); setBefore(undefined); setCloseBefore(undefined); };
   const run = async (work: () => Promise<void>) => {
     setBusy(true); setError(undefined);
     try {
@@ -82,10 +86,10 @@ function Opportunities({ customerId, tenantId, userId }: { customerId: string; t
     finally { setBusy(false); }
   };
   const confirmed = async (reference: Reference, id: string) => {
-    clear(reference); setDraft(undefined); setMove(undefined); select(id);
+    clear(reference); setDraft(undefined); setMove(undefined); setResolution(undefined); select(id);
     await client.invalidateQueries({ queryKey });
   };
-  const submit = (url: string, action: "created" | "updated" | "moved", parse: (operationId: string) => unknown, id?: string) => run(async () => {
+  const submit = (url: string, action: "created" | "updated" | "moved" | "closed" | "reopened", parse: (operationId: string) => unknown, id?: string) => run(async () => {
     const pending = refreshJournal();
     if (pending.blocked || pending.pending) throw Error("Original operation pending");
     const reference = { operationId: crypto.randomUUID() }, data = parse(reference.operationId);
@@ -122,7 +126,7 @@ function Opportunities({ customerId, tenantId, userId }: { customerId: string; t
         : { value: value.probability.trim() ? Number(value.probability) : NaN, reason: value.probabilityReason }
     }), record.id);
   };
-  const disabled = busy || journal.blocked || Boolean(journal.pending), editing = Boolean(draft || move);
+  const disabled = busy || journal.blocked || Boolean(journal.pending), editing = Boolean(draft || move || resolution);
   const allowedStages = move?.detail.pipeline.stages.filter((stage, i, all) => stage.id !== move.detail.opportunity.stageId
     && (move.detail.fields.redirectStage || i === all.findIndex(item => item.id === move.detail.opportunity.stageId) + 1)) ?? [];
   const beginCreate = (value: Options) => setDraft({ kind: "create", options: value, title: "", date: "", amount: "", currency: value.defaultCurrency,
@@ -147,23 +151,46 @@ function Opportunities({ customerId, tenantId, userId }: { customerId: string; t
       {list.data?.next && <Button disabled={editing} onClick={() => setAfter(list.data?.next)}>下一页</Button>}
       {after && <Button disabled={editing} onClick={() => setAfter(undefined)}>第一页</Button>}
     </QueryState>
-    {selected && <QueryState loading={detail.isPending || timeline.isPending} error={detail.error || timeline.error}
-      onRetry={async () => { await detail.refetch(); await timeline.refetch(); }}>
+    {selected && <QueryState loading={detail.isPending || timeline.isPending || closeHistory.isPending} error={detail.error || timeline.error || closeHistory.error}
+      onRetry={async () => { await detail.refetch(); await timeline.refetch(); await closeHistory.refetch(); }}>
       {displayed && selectedDetail && <section>
         <h2>{displayed.title}</h2>
-        <p>{selectedDetail.pipeline.stages.find(stage => stage.id === displayed.stageId)?.name} · v{displayed.pipelineVersion}</p>
+        <p>{displayed.status === "open" ? "进行中" : displayed.status === "won" ? "赢单" : "失单"} ·
+          {" "}{selectedDetail.pipeline.stages.find(stage => stage.id === displayed.stageId)?.name} · v{displayed.pipelineVersion}</p>
         {displayed.expectedCloseDate && <p>预计成交 {displayed.expectedCloseDate}</p>}
         {displayed.expectedAmount && <p>预计金额 {displayed.expectedAmount.value} {displayed.expectedAmount.currency}</p>}
         {displayed.probability && <p>预测概率 {displayed.probability.value}%{displayed.probability.source === "manual" && ` · ${displayed.probability.reason}`}</p>}
-        {can("update") && <>
+        {displayed.status === "open" && can("update") && <>
           <Button disabled={disabled || editing || detail.isFetching} onClick={() => beginEdit(selectedDetail)}>编辑</Button>
           <Button disabled={disabled || editing || detail.isFetching} onClick={() => setMove({ detail: selectedDetail, reason: "" })}>调整阶段</Button>
         </>}
+        {displayed.status === "open" && can("close") && <>
+          {selectedDetail.fields.writeAmount && <Button disabled={disabled || editing || detail.isFetching}
+            onClick={() => setResolution({ kind: "won", detail: selectedDetail })}>标记赢单</Button>}
+          <Button disabled={disabled || editing || detail.isFetching} onClick={() => setResolution({ kind: "lost", detail: selectedDetail })}>标记失单</Button>
+        </>}
+        {displayed.status !== "open" && can("reopen") && <Button disabled={disabled || editing || detail.isFetching}
+          onClick={() => setResolution({ kind: "reopen", detail: selectedDetail })}>重开商机</Button>}
         <h3>阶段记录</h3>
         <ul>{timeline.data?.entries.map(event => <li key={event.revision}>{new Date(event.at).toLocaleString()} · v{event.pipelineVersion} ·
-          {" "}{selectedDetail.pipeline.stages.find(stage => stage.id === event.stageId)?.name ?? event.stageId}{event.reason ? ` · ${event.reason}` : ""}</li>)}</ul>
+          {" "}{event.stageName ?? event.stageId}{event.reopenedCloseId ? " · 重开" : ""}{event.reason ? ` · ${event.reason}` : ""}</li>)}</ul>
         {timeline.data?.next && <Button onClick={() => setBefore(timeline.data?.next)}>更早阶段记录</Button>}
         {before && <Button onClick={() => setBefore(undefined)}>最新阶段记录</Button>}
+        {Boolean(closeHistory.data?.entries.length) && <>
+          <h3>关闭历史</h3>
+          {closeHistory.data?.entries.map(result => <details key={result.id}>
+            <summary>{result.outcome === "won" ? "赢单" : "失单"} · {result.date} · {result.stageName}（v{result.pipelineVersion}）
+              {result.id === displayed.currentCloseId ? " · 当前结果" : " · 历史结果"}</summary>
+            {result.expectedAmount && <p>关闭时预计金额 {result.expectedAmount.value} {result.expectedAmount.currency}</p>}
+            {result.outcome === "won" ? <>
+              {result.amount && <p>成交总额 {result.amount.value} {result.amount.currency}</p>}
+              {result.zeroReason && <p>零额原因 {result.zeroReason}</p>}
+              <p>{result.evidence.source} · {result.evidence.description} · {result.evidence.verification === "verified" ? "已人工核验" : "待核验"}</p>
+            </> : <p>{result.reason}{result.competitor && ` · ${result.competitor}`}{result.note && ` · ${result.note}`}</p>}
+          </details>)}
+          {closeHistory.data?.next && <Button onClick={() => setCloseBefore(closeHistory.data?.next)}>更早关闭记录</Button>}
+          {closeBefore && <Button onClick={() => setCloseBefore(undefined)}>最新关闭记录</Button>}
+        </>}
       </section>}
     </QueryState>}
     {draft && fields && <section>
@@ -203,5 +230,9 @@ function Opportunities({ customerId, tenantId, userId }: { customerId: string; t
       }}>确认调整</Button>
       <Button disabled={disabled} onClick={() => setMove(undefined)}>取消</Button>
     </section>}
+    {resolution && <CrmOpportunityResolution key={`${resolution.kind}/${resolution.detail.opportunity.id}`}
+      draft={resolution} disabled={disabled} initialCurrency={options.data?.defaultCurrency} cancel={() => setResolution(undefined)}
+      submit={(action, parse, id) => submit(`${base}/records/${encodeURIComponent(id)}/${action === "closed" ? "close" : "reopen"}`,
+        action, parse, id)} />}
   </CorePage>;
 }
