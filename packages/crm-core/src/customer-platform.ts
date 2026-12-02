@@ -10,13 +10,14 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
   principals: PlatformPrincipalAuthority<Tx>; access: PlatformCoreAccess<Tx>; audit: PlatformCoreBusinessAudit<Tx>;
 }) {
   return {
-    async authorize(transaction: Tx, request: CrmCustomerExecutionRequest, resource: "customer" | "contact" = "customer"):
+    async authorize(transaction: Tx, request: CrmCustomerExecutionRequest,
+      resource: "customer" | "contact" | "contact-point" = "customer", additionalPermissions: readonly string[] = []):
     Promise<CrmCustomerAccess & { revalidate(): Promise<void> }> {
       if (!["read", "create", "update"].includes(request.action) || request.mutation !== (request.action !== "read")
         || !["business", "original_receipt"].includes(request.purpose) || request.purpose === "original_receipt" && request.action !== "read")
         throw new CrmError("denied", "CRM 客户操作不符合已登记动作");
       const lease = await input.principals.lock(transaction, request.principal, request.principal.tenantId);
-      const permissions = ["crm:customer:read", `crm:${resource}:${request.action}`, `crm:${resource}:read`];
+      const permissions = ["crm:customer:read", `crm:${resource}:${request.action}`, `crm:${resource}:read`, ...additionalPermissions];
       let original: CoreBinding | undefined;
       const verify = async (again: boolean) => {
         const user = await lease.revalidate();
@@ -27,7 +28,7 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
           await input.access.requireMember(transaction, user, CRM_CORE_ID);
           await input.access.requireBusinessAdmission(transaction, CRM_CORE_ID);
           if (request.action === "create") await input.access.requireNewBusiness(transaction, user.tenantId);
-        } else if (resource === "contact") {
+        } else if (resource !== "customer") {
           // 原收据在业务停用时仍可查，当前成员分配已撤回时立即拒绝。
           const rows = await transaction.$queryRaw<Array<{ state: string; revision: bigint | number; operationId: string }>>`
             SELECT state,revision,operation_id AS operationId FROM platform_member_core_assignments
@@ -38,7 +39,8 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
         }
         const binding = await input.access.binding(transaction, { coreId: CRM_CORE_ID, tenantId: user.tenantId });
         if (!binding || binding.container || !isCoreVersionSupported(binding.dataVersion, CRM_DATA_READABLE)
-          || resource === "contact" && binding.dataVersion !== CRM_DATA_VERSION
+          || resource === "contact" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.4" })
+          || resource === "contact-point" && binding.dataVersion !== CRM_DATA_VERSION
           || again && (!original || original.bindingId !== binding.bindingId || original.revision !== binding.revision || original.dataVersion !== binding.dataVersion))
           throw new CrmError("denied", "CRM 原绑定已变化或数据版本不可读");
         original = binding;

@@ -15,6 +15,8 @@ import { createCrmServer } from "./server";
 import { CrmSettingsService } from "./service";
 import { CrmCustomerService } from "./customer-service";
 import { CrmContactService } from "./contact-service";
+import { CrmContactPointService } from "./contact-point-service";
+import { createMysqlCrmContactPointExecution } from "./contact-point-mysql";
 import { createMysqlCrmContactExecution } from "./contact-mysql";
 import { createCrmCustomerAuthority } from "./customer-platform";
 import { createMysqlCrmCustomerExecution } from "./customer-mysql";
@@ -26,7 +28,7 @@ import type { CoreServerContribution } from "@rental-os/core-contracts";
 import type { CollaborationObjectParticipant } from "@rental-os/core-contracts/collaboration";
 
 export interface CrmPlatformHost<Tx extends PlatformCoreTransaction> {
-  service: CrmSettingsService; customers: CrmCustomerService; contacts: CrmContactService; timeline: CrmTimelineService<Tx>;
+  service: CrmSettingsService; customers: CrmCustomerService; contacts: CrmContactService; contactPoints: CrmContactPointService; timeline: CrmTimelineService<Tx>;
   collaborationObjects: CollaborationObjectParticipant<Tx>; principals: PlatformPrincipalAuthority<Tx>; server: CoreServerContribution;
   serviceReads: ReturnType<typeof createCrmTimelineAuthority<Tx>>["serviceReads"];
 }
@@ -137,7 +139,17 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
   }));
   const timelineAuthority = createCrmTimelineAuthority({ principals, users: input.users, access, audit: input.audit, participants: input.timelineParticipants });
   const timeline = new CrmTimelineService(createMysqlCrmTimelineExecution(input.database, timelineAuthority.authority));
-  return { service: new CrmSettingsService(execution), customers, contacts, timeline, collaborationObjects: timelineAuthority.objects,
+  const contactPoints = new CrmContactPointService(createMysqlCrmContactPointExecution(input.database, {
+    authorize: (tx, request) => customerAuthority.authorize(tx, request, "contact-point", [
+      ...(request.contact ? ["crm:contact:read"] : []),
+      ...(request.wideDenial ? ["crm:contact-point:scope-denial"] : [])
+    ]),
+    audit: (tx, tenantId, { actorId, fingerprint, result }) => input.audit.recordCoreBusinessReceipt(tx, {
+      tenantId, userId: actorId, coreId: CRM_CORE_ID, targetType: "crm-contact-point", targetId: result.pointId,
+      operationId: result.operationId, revision: result.revision, fingerprint, state: result.action
+    })
+  }));
+  return { service: new CrmSettingsService(execution), customers, contacts, contactPoints, timeline, collaborationObjects: timelineAuthority.objects,
     serviceReads: timelineAuthority.serviceReads, principals, server: createCrmServer({
     resolveAuthorizedBinding, readConfiguration,
     initializationRepository(handle, scope) {

@@ -277,12 +277,16 @@ export async function readCrmRemoval(reader: Pick<CrmSqlTransaction, "$queryRaw"
   if (flag(rows[0].settings) || flag(rows[0].pipelines)) blockers.push({ kind: "history", code: "crm_configuration_retained", message: "存在 CRM 配置或历史流程版本，须保留受权读取实现" });
   if (flag(rows[0].receipts)) blockers.push({ kind: "history", code: "crm_receipts_retained", message: "存在 CRM 原操作收据，须保留原结果核对实现" });
   const business = await reader.$queryRaw<Array<{ customers: number | bigint; activities: number | bigint; tasks: number | bigint;
-    contacts: number | bigint; contactReceipts: number | bigint }>>(sql`
+    contacts: number | bigint; contactReceipts: number | bigint; points: number | bigint;
+    preferenceEvents: number | bigint; pointReceipts: number | bigint }>>(sql`
     SELECT (SELECT COUNT(*) FROM crm_customers ${where}) AS customers,
       (SELECT COUNT(*) FROM crm_activities ${where}) AS activities,
       (SELECT COUNT(*) FROM crm_followup_tasks ${where}) AS tasks,
       (SELECT COUNT(*) FROM crm_contact_relations ${where}) AS contacts,
-      (SELECT COUNT(*) FROM crm_contact_operations ${where}) AS contactReceipts`);
+      (SELECT COUNT(*) FROM crm_contact_operations ${where}) AS contactReceipts,
+      (SELECT COUNT(*) FROM crm_contact_points ${where}) AS points,
+      (SELECT COUNT(*) FROM crm_contact_preference_events ${where}) AS preferenceEvents,
+      (SELECT COUNT(*) FROM crm_contact_point_operations ${where}) AS pointReceipts`);
   if (business.length !== 1) throw new Error("CRM业务依赖读取不完整");
   if (Object.values(business[0]).some(count => count > 0))
     blockers.push({ kind: "history", code: "crm_business_retained", message: "存在客户、联系人关系或服务跟进的原数据，须保留受权读取实现" });

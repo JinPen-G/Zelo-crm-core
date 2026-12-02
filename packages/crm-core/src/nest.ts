@@ -8,9 +8,11 @@ import { CRM_HTTP, CRM_HTTP_BASE } from "./http";
 import { CrmSettingsService } from "./service";
 import { CrmCustomerService } from "./customer-service";
 import { CrmContactService } from "./contact-service";
+import { CrmContactPointService } from "./contact-point-service";
 import { CrmTimelineService } from "./timeline-service";
 export interface CrmPrincipalAccessor { current(): CorePrincipal }
 export interface CrmHttpApplication { service: CrmSettingsService; customers: CrmCustomerService; contacts?: CrmContactService;
+  contactPoints?: CrmContactPointService;
   timeline: Pick<CrmTimelineService<never>, "list" | "recordService" | "createFollowUp" | "receipt">; principals: CrmPrincipalAccessor }
 const principalToken = Symbol("crm.principal"), applicationToken = Symbol("crm.application");
 @Controller(CRM_HTTP_BASE)
@@ -19,7 +21,8 @@ export class CrmController {
     @Inject(CrmCustomerService) private readonly customers: CrmCustomerService,
     @Inject(CrmContactService) private readonly contacts: CrmContactService | null,
     @Inject(CrmTimelineService) private readonly timelineService: CrmHttpApplication["timeline"],
-    @Inject(principalToken) private readonly principals: CrmPrincipalAccessor) {}
+    @Inject(principalToken) private readonly principals: CrmPrincipalAccessor,
+    @Inject(CrmContactPointService) private readonly contactPoints: CrmContactPointService | null = null) {}
   @Get(CRM_HTTP.settings.path)
   settings() { return this.invoke(who => this.service.read(who)); }
   @Post(CRM_HTTP.updateSettings.path) @HttpCode(200)
@@ -69,6 +72,36 @@ export class CrmController {
     if (!this.contacts) throw new CrmError("state_conflict", "当前宿主尚未装配联系人服务");
     return this.contacts;
   }
+  @Post(CRM_HTTP.contactPointList.path) @HttpCode(200)
+  contactPointList(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.requireContactPoints().list(who, CRM_HTTP.contactPointList.params.parse(params).customerId, body));
+  }
+  @Post(CRM_HTTP.contactPointCreate.path) @HttpCode(200)
+  contactPointCreate(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.requireContactPoints().create(who, CRM_HTTP.contactPointCreate.params.parse(params).customerId, body));
+  }
+  @Post(CRM_HTTP.contactPointChange.path) @HttpCode(200)
+  contactPointChange(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => {
+      const { customerId, pointId } = CRM_HTTP.contactPointChange.params.parse(params);
+      return this.requireContactPoints().change(who, customerId, pointId, body);
+    });
+  }
+  @Post(CRM_HTTP.contactPointBasis.path) @HttpCode(200)
+  contactPointBasis(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => {
+      const { customerId, pointId } = CRM_HTTP.contactPointBasis.params.parse(params);
+      return this.requireContactPoints().basis(who, customerId, pointId, body);
+    });
+  }
+  @Post(CRM_HTTP.contactPointReceipt.path) @HttpCode(200)
+  contactPointReceipt(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.requireContactPoints().receipt(who, CRM_HTTP.contactPointReceipt.params.parse(params).customerId, body));
+  }
+  private requireContactPoints() {
+    if (!this.contactPoints) throw new CrmError("state_conflict", "当前宿主尚未装配联系方式服务");
+    return this.contactPoints;
+  }
   private async invoke<T>(work: (principal: CorePrincipal) => Promise<T>): Promise<T> {
     try { return await work(this.principals.current()); }
     catch (error) {
@@ -92,11 +125,12 @@ export class CrmController {
 @Module({})
 export class CrmHttpModule {
   static register(service: CrmSettingsService, principals: CrmPrincipalAccessor, customers: CrmCustomerService,
-    timeline: CrmHttpApplication["timeline"], contacts?: CrmContactService): DynamicModule {
+    timeline: CrmHttpApplication["timeline"], contacts?: CrmContactService, contactPoints?: CrmContactPointService): DynamicModule {
     return { module: CrmHttpModule, controllers: [CrmController], providers: [
       { provide: CrmSettingsService, useValue: service }, { provide: principalToken, useValue: principals },
       { provide: CrmCustomerService, useValue: customers }, { provide: CrmTimelineService, useValue: timeline },
-      { provide: CrmContactService, useValue: contacts ?? null }
+      { provide: CrmContactService, useValue: contacts ?? null },
+      { provide: CrmContactPointService, useValue: contactPoints ?? null }
     ] };
   }
   static registerFactory(options: { imports?: ModuleMetadata["imports"] } & Pick<FactoryProvider<CrmHttpApplication>, "inject" | "useFactory">): DynamicModule {
@@ -105,6 +139,7 @@ export class CrmHttpModule {
       { provide: CrmSettingsService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.service },
       { provide: CrmCustomerService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.customers },
       { provide: CrmContactService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.contacts ?? null },
+      { provide: CrmContactPointService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.contactPoints ?? null },
       { provide: CrmTimelineService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.timeline },
       { provide: principalToken, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.principals }
     ] };

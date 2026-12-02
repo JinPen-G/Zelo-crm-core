@@ -7,6 +7,7 @@ import { Alert, Button, CoreList, CorePage, DataTableText, Form, Input, QuerySta
 import { FormSection } from "@rental-os/platform-admin/ui";
 import { useAdminSession } from "@rental-os/platform-admin/runtime";
 import { clearSettingsReference, readSettingsReference, retainSettingsReference } from "@rental-os/platform-admin/forms";
+import { contactPointPermissions } from "./contact-points";
 import { CRM_CORE_ID, CreateCrmCustomerSchema, CrmCustomerOptionsSchema, CrmCustomerPageSchema,
   CrmCustomerReceiptLookupSchema, CrmCustomerReceiptSchema, CrmCustomerSchema, CrmIdSchema,
   UpdateCrmCustomerSchema, type CrmCustomer, type CrmCustomerReceipt } from "@rental-os/crm-core/contracts";
@@ -148,6 +149,9 @@ function CustomerEditor({ customerId, tenantId, userId }: { customerId?: string;
     actions.push({ id: "contacts", kind: "navigate", label: text("企业联系人", "Contacts"),
       permissions: [{ resource: "customer", action: "read" }, { resource: "contact", action: "read" }],
       to: page("customer-contacts", customerId) });
+  if (customerId && query.data && !query.error)
+    actions.push({ id: "contact-points", kind: "navigate", label: text("联系方式与偏好", "Contact points and preferences"),
+      permissions: contactPointPermissions(false), to: page("customer-contact-points", customerId) });
   if (journal.pending) actions.push({ id: "reconcile", kind: "command", intent: "review", emphasis: "primary", label: text("核对原操作", "Read original operation"), execute: reconcile, disabled: reconciling });
   else if (receipt && !customerId) actions.push({ id: "created", kind: "open", label: text("查看已创建客户", "View created customer"), emphasis: "primary", open: () => navigate(receipt.customerId) });
   else if (canSave) actions.push({ id: "save", kind: "save", emphasis: "primary", label: text("保存客户", "Save customer"), form, onSave: editor.submit, disabled: blocked || editor.busy });

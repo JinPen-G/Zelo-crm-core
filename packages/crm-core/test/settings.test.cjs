@@ -398,6 +398,89 @@ async function run() {
     assert.deepEqual(await contacts.receipt(bob, 'new-contact'), { status: 'unavailable' });
   });
 
+  await check('联系依据按关系和用途隔离，拒绝优先，原操作不重写', async () => {
+    const owned = new Map([
+      ['first', { tenantId: alice.tenantId, id: 'first', ownerId: alice.subjectId, kind: 'organization' }],
+      ['second', { tenantId: alice.tenantId, id: 'second', ownerId: bob.subjectId, kind: 'organization' }]
+    ]);
+    const matches = (point, relation) => point.customerId === relation.customerId && point.contactId === relation.contactId;
+    let data = { points: new Map(), events: [], receipts: new Map() }, sequence = 0, canScope = false, revoke = false;
+    const service = new api.CrmContactPointService({
+      async run(request, work) {
+        const user = request.principal, next = clone(data);
+        if (request.wideDenial && !canScope) throw new api.CrmError('denied', 'scope is not granted');
+        const store = {
+          customer: async id => owned.get(id),
+          contact: async (customerId, id) => customerId === 'first' && id === 'contact-a' ? { customerId, id } : undefined,
+          point: async (relation, id) => {
+            const value = next.points.get(id);
+            return value && matches(value.point, relation) ? value : undefined;
+          },
+          list: async relation => {
+            const rows = [...next.points.values()].map(value => value.point).filter(point => matches(point, relation));
+            return { rows, total: rows.length };
+          },
+          exists: async (relation, kind, normalized) => [...next.points.values()].some(value =>
+            matches(value.point, relation) && value.point.kind === kind && value.normalized === normalized),
+          hasDestinationHold: async (value, channel, purpose) => next.events.some(event =>
+            event.evidence.decision === 'denied' && event.evidence.channel === channel && event.evidence.purpose === purpose
+            && event.value.normalized.toLowerCase() === value.normalized.toLowerCase()
+            && (event.evidence.scope !== 'relationship' || matches(event.value.point, value.point))),
+          insert: async value => { next.points.set(value.point.id, value); },
+          update: async (value, revision, evidence) => {
+            assert.equal(next.points.get(value.point.id).point.revision, revision);
+            next.points.set(value.point.id, value);
+            if (evidence) next.events.push({ value, evidence });
+          },
+          receipt: async id => next.receipts.get(id),
+          saveReceipt: async value => { next.receipts.set(value.result.operationId, value); }
+        };
+        const result = await work(store, { tenantId: user.tenantId, userId: user.subjectId, scope: 'own' });
+        if (revoke) throw new api.CrmError('denied', 'authorization revoked');
+        data = next;
+        return result;
+      }
+    }, clock, () => `point-${++sequence}`);
+    const address = { kind: 'email', value: 'Buyer@Example.test', source: '客户填报' };
+    const first = await service.create(alice, 'first', { ...address, contactId: 'contact-a', operationId: 'first-point' });
+    const second = await service.create(bob, 'second', { ...address, value: 'buyer@example.test', operationId: 'second-point' });
+    assert.deepEqual(await service.list(alice, 'first', {}), { rows: [], total: 0 });
+    await assert.rejects(service.list(bob, 'first', { contactId: 'contact-a' }), errorCode('not_found'));
+    await assert.rejects(service.list(carol, 'first', { contactId: 'contact-a' }), errorCode('not_found'));
+    assert.deepEqual(await service.receipt(alice, 'first', { operationId: 'first-point' }), { status: 'unavailable' });
+    const marketing = { channel: 'email', purpose: 'marketing' };
+    const sales = { channel: 'email', purpose: 'sales_follow_up' };
+    assert.deepEqual(await service.basis(bob, 'second', second.pointId, marketing), { decision: 'unknown' });
+    const change = (operationId, expectedRevision, decision, scope = 'relationship', purpose = 'marketing') => ({
+      operationId, expectedRevision, action: 'preference',
+      evidence: { channel: 'email', purpose, decision, scope, observedAt: fixedTime, source: '人工核验' }
+    });
+    await service.change(bob, 'second', second.pointId, change('second-allow', 1, 'allowed'));
+    await service.change(alice, 'first', first.pointId, { ...change('local-denial', 1, 'denied'), contactId: 'contact-a' });
+    assert.deepEqual(await service.basis(bob, 'second', second.pointId, marketing), { decision: 'allowed' });
+    const hold = { ...change('broad-denial', 2, 'denied', 'unresolved'), contactId: 'contact-a' };
+    await assert.rejects(service.change(alice, 'first', first.pointId, hold), errorCode('denied'));
+    canScope = true;
+    revoke = true;
+    await assert.rejects(service.change(alice, 'first', first.pointId, hold), errorCode('denied'));
+    revoke = false;
+    assert.equal(data.events.length, 2);
+    const original = await service.change(alice, 'first', first.pointId, hold);
+    assert.deepEqual(await service.change(alice, 'first', first.pointId, hold), original);
+    assert.equal(data.events.length, 3);
+    assert.deepEqual(await service.basis(bob, 'second', second.pointId, marketing), { decision: 'denied' });
+    assert.deepEqual(await service.basis(bob, 'second', second.pointId, sales), { decision: 'unknown' });
+    assert.equal((await service.list(bob, 'second', {})).rows[0].preferences[0].decision, 'allowed',
+      '其他关系只读自己的依据');
+    await assert.rejects(service.change(alice, 'first', first.pointId, { ...change('overwrite-denial', 3, 'allowed'), contactId: 'contact-a' }),
+      errorCode('state_conflict'));
+    await service.change(bob, 'second', second.pointId, { action: 'retire', operationId: 'retire', expectedRevision: 2 });
+    assert.deepEqual(await service.basis(bob, 'second', second.pointId, sales), { decision: 'denied' });
+    await assert.rejects(service.create(bob, 'second', { ...address, value: 'buyer@EXAMPLE.TEST', operationId: 'replace-same' }), errorCode('state_conflict'));
+    const replacement = await service.create(bob, 'second', { ...address, value: 'new@example.test', operationId: 'replace' });
+    assert.deepEqual(await service.basis(bob, 'second', replacement.pointId, marketing), { decision: 'unknown' });
+  });
+
   await check('HTTP 政策与 OpenAPI 同源；仅 operator/明确权限/原收据路径', async () => {
     const contribution = http.createCrmHttpContribution(), specification = openapi.createCrmOpenApi();
     const registered = cc.registerCoreHttpRoutes([{ manifest, contribution }]);
@@ -420,10 +503,18 @@ async function run() {
       assert.deepEqual(documented['x-core-permissions'], policy.permissionCodes);
       if ('body' in definition) {
         const requestSchema = specification.schemas[`crm.${action}.Request`];
-        assert.deepEqual(Object.keys(requestSchema.properties).sort(), Object.keys(definition.body.shape).sort());
-        assert.deepEqual([...requestSchema.required].sort(), Object.entries(definition.body.shape)
-          .filter(([, schema]) => !schema.isOptional()).map(([name]) => name).sort());
-        assert.equal(requestSchema.additionalProperties, false);
+        const assertShape = (documented, schema) => {
+          assert.deepEqual(Object.keys(documented.properties).sort(), Object.keys(schema.shape).sort());
+          assert.deepEqual([...documented.required].sort(), Object.entries(schema.shape)
+            .filter(([, value]) => !value.isOptional()).map(([name]) => name).sort());
+          assert.equal(documented.additionalProperties, false);
+        };
+        if (definition.body.shape) assertShape(requestSchema, definition.body);
+        else {
+          assert.equal(requestSchema.discriminator.propertyName, definition.body.discriminator);
+          assert.equal(requestSchema.oneOf.length, definition.body.options.length);
+          definition.body.options.forEach((schema, at) => assertShape(requestSchema.oneOf[at], schema));
+        }
         if (action === 'updateSettings') {
           assert.equal(definition.body.safeParse({ ...update('spoof'), tenantId: 'tenant-b' }).success, false);
           assert.equal(definition.body.safeParse({ ...update('bad-zone'), timeZone: 'Invalid/Nowhere' }).success, false,
@@ -447,6 +538,9 @@ async function run() {
       assert(tables.includes('crm_customers'));
       assert(tables.includes('crm_contact_relations'));
       assert(tables.includes('crm_contact_operations'));
+      assert(tables.includes('crm_contact_points'));
+      assert(tables.includes('crm_contact_preference_events'));
+      assert(tables.includes('crm_contact_point_operations'));
     }
   });
   await check('标准包声明、迁移摘要与内存归档闭合；私有资料不入包', async () => {

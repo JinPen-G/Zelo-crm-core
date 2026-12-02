@@ -1,12 +1,13 @@
 /** 企业客户下的联系人清单与编辑。本地只保存待核对的原操作键。 */
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { CoreAdminContribution } from "@rental-os/core-contracts";
+import { resolveCorePageLocation, type CoreAdminContribution } from "@rental-os/core-contracts";
 import { Alert, Button, CoreList, CorePage, Form, Input, Select, UnsavedChangesGuard,
   useCoreForm, useCorePageHost, useCoreRequest, useLocale, type CoreAdminPageAction } from "@rental-os/platform-admin/core";
 import { FormSection } from "@rental-os/platform-admin/ui";
 import { useAdminSession } from "@rental-os/platform-admin/runtime";
 import { clearSettingsReference, readSettingsReference, retainSettingsReference } from "@rental-os/platform-admin/forms";
+import { contactPointPermissions } from "./contact-points";
 import { CRM_CORE_ID, CreateCrmContactSchema, CrmContactPageSchema, CrmContactReceiptLookupSchema, CrmContactReceiptSchema,
   CrmCustomerPageSchema, CrmCustomerSchema, CrmIdSchema, UpdateCrmContactSchema,
   type CrmContact, type CrmContactQuery, type CrmContactReceipt, type CrmCustomer } from "@rental-os/crm-core/contracts";
@@ -232,9 +233,15 @@ function Contacts({ customerId, tenantId, userId }: { customerId: string; tenant
           { title: text("职务", "Job title"), dataIndex: "title" },
           { title: text("业务角色", "Business role"), dataIndex: "role" },
           { title: text("关系状态", "Status"), key: "status", render: (_, row) => row.endedAt ? text("已结束", "Ended") : text("有效", "Active") },
-          { title: text("操作", "Actions"), key: "actions", render: (_, row) => !row.endedAt && !editing && !customer.data?.archived
-            && !customer.error && !journal.pending && !journal.blocked && host.canAccess(CRM_CORE_ID, writePermission("update"))
-            ? <Button onClick={() => open(row)}>{text("编辑", "Edit")}</Button> : null }
+          { title: text("操作", "Actions"), key: "actions", render: (_, row) => <>
+            {!customer.error && host.canAccess(CRM_CORE_ID, contactPointPermissions(true)) &&
+              <Button onClick={() => host.navigate(resolveCorePageLocation(host.pages, {
+                coreId: CRM_CORE_ID, pageId: "contact-contact-points", params: { customerId, contactId: row.id }
+              }))}>{text("联系方式与偏好", "Contact points and preferences")}</Button>}
+            {!row.endedAt && !editing && !customer.data?.archived
+              && !customer.error && !journal.pending && !journal.blocked && host.canAccess(CRM_CORE_ID, writePermission("update"))
+              && <Button onClick={() => open(row)}>{text("编辑", "Edit")}</Button>}
+          </> }
         ]} />
     </CorePage>
   </Form>;

@@ -3,17 +3,20 @@ import { CoreManifestSchema, type CoreManifest } from "@rental-os/core-contracts
 import { CRM_CORE_ID, CRM_CORE_VERSION, CRM_DATA_VERSION, CRM_DATA_READABLE } from "./contracts";
 import { CRM_CUSTOMER_PERMISSIONS } from "./customer-contracts";
 import { CRM_CONTACT_PERMISSIONS } from "./contact-contracts";
+import { CRM_CONTACT_POINT_PERMISSIONS } from "./contact-point-contracts";
 import { CRM_TIMELINE_PERMISSIONS } from "./timeline-contracts";
 export const CRM_MIGRATIONS = [
   { id: "crm.initial", file: "migrations/001-crm.sql", sha256: "907309f837281f087c72f25675ddd129054b66f85edf69b2fd69cf07646f7a28" },
   { id: "crm.v2-customers", file: "migrations/002-customers.sql", sha256: "99e42256b7e0b0bc54afd070006bff29aa57416d695434035768fb9c4d67b68f" },
   { id: "crm.v3-service-followup", file: "migrations/003-service-followup.sql", sha256: "f80d73d0d60a5d6c107f5959cfd021ace6c9bcbe6ea64f415c9ae510e3f8dff1" },
   { id: "crm.v4-platform-member-ids", file: "migrations/004-platform-member-ids.sql", sha256: "78b017c56c72716cec65af7b9f75df35f2a902c5776d3d2dcb7d78339ac2b99d" },
-  { id: "crm.v5-contacts", file: "migrations/005-contacts.sql", sha256: "895183d207b649015c6f65b7c2a5ec55c470942617234ac613cd7a9476c0a09d" }
+  { id: "crm.v5-contacts", file: "migrations/005-contacts.sql", sha256: "895183d207b649015c6f65b7c2a5ec55c470942617234ac613cd7a9476c0a09d" },
+  { id: "crm.v6-contact-points", file: "migrations/006-contact-points.sql", sha256: "2f9f9d79d3c20038428f887da4e4a334ddb284c93311e73302b0e89a19bbd56d" }
 ];
 const modules = ["contracts", "contract-values", "ports", "service", "server", "manifest", "http", "nest", "openapi", "mysql", "platform-host", "package", "metadata",
   "customer-contracts", "customer-ports", "customer-service", "customer-http", "customer-platform", "customer-mysql",
   "contact-contracts", "contact-service", "contact-http", "contact-mysql",
+  "contact-point-contracts", "contact-point-service", "contact-point-http", "contact-point-mysql",
   "timeline-contracts", "timeline-service", "timeline-mysql", "timeline-platform", "timeline-http", "data-plan", "collaboration", "collaboration-services"];
 export function createCrmManifest(source: CoreManifest["source"]): CoreManifest {
   return CoreManifestSchema.parse({
@@ -24,11 +27,11 @@ export function createCrmManifest(source: CoreManifest["source"]): CoreManifest 
     runtime: { node: { minInclusive: "22.12.0", maxExclusive: "25.0.0" } },
     entries: { server: "dist/index.js", admin: "admin/index.tsx", openapi: "openapi.json" },
     permissions: [{ resource: "settings", action: "manage", name: "管理 CRM 业务配置" }, ...CRM_CUSTOMER_PERMISSIONS,
-      ...CRM_CONTACT_PERMISSIONS, ...CRM_TIMELINE_PERMISSIONS],
+      ...CRM_CONTACT_PERMISSIONS, ...CRM_CONTACT_POINT_PERMISSIONS, ...CRM_TIMELINE_PERMISSIONS],
     scope: { kind: "tenant" },
     data: { version: CRM_DATA_VERSION, readable: CRM_DATA_READABLE, migrations: CRM_MIGRATIONS },
     requires: [],
-    assets: ["package.json", "admin/customers.tsx", "admin/contacts.tsx", "admin/timeline.tsx", ...modules.map(name => `dist/${name}.js`),
+    assets: ["package.json", "admin/customers.tsx", "admin/contacts.tsx", "admin/contact-points.tsx", "admin/timeline.tsx", ...modules.map(name => `dist/${name}.js`),
       ...["index", ...modules].map(name => `dist/${name}.d.ts`)]
   });
 }

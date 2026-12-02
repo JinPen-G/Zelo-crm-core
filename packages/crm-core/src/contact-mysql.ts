@@ -10,7 +10,7 @@ import type { CrmContactExecution, CrmContactRecord, CrmContactRepository, CrmSt
 const json = (value: unknown): unknown => typeof value === "string" ? JSON.parse(value) : value;
 type RelationRow = { id: string; personId: string; active: boolean | number | bigint; revision: number | bigint; value: unknown };
 
-class MysqlCrmContactRepository<Tx extends CoreHostSqlTransaction> implements CrmContactRepository {
+export class MysqlCrmContactRepository<Tx extends CoreHostSqlTransaction> implements CrmContactRepository {
   private readonly customers: MysqlCrmCustomerRepository<Tx>;
 
   constructor(private readonly tx: Tx, private readonly tenantId: string,
