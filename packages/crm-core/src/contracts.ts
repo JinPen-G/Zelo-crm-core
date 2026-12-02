@@ -4,8 +4,8 @@ import { CrmIdSchema, CrmMemberIdSchema, CrmRevisionSchema } from "./contract-va
 export { CrmIdSchema, CrmMemberIdSchema, CrmRevisionSchema } from "./contract-values";
 
 export const CRM_CORE_ID = "crm";
-export const CRM_CORE_VERSION = "0.1.7";
-export const CRM_DATA_VERSION = "0.1.7";
+export const CRM_CORE_VERSION = "0.1.8";
+export const CRM_DATA_VERSION = "0.1.8";
 export const CRM_DATA_READABLE = Object.freeze({ minInclusive: "0.1.0", maxExclusive: "0.2.0" });
 export const CrmTimeZoneSchema = z.string().min(1).max(80).refine(value => {
   try { new Intl.DateTimeFormat("en", { timeZone: value }); return true; } catch { return false; }
@@ -14,13 +14,37 @@ export const CrmTimeZoneSchema = z.string().min(1).max(80).refine(value => {
 export const CrmCurrencySchema = z.enum(["CNY", "HKD", "USD", "EUR", "JPY", "GBP", "SGD", "AUD", "CAD", "TWD"]);
 export const CrmSettingsInputSchema = z.object({ timeZone: CrmTimeZoneSchema, defaultCurrency: CrmCurrencySchema }).strict();
 export type CrmSettingsInput = z.infer<typeof CrmSettingsInputSchema>;
-export const CrmStageSchema = z.object({ id: CrmIdSchema, name: z.string().min(1).max(80), probability: z.number().int().min(0).max(100) }).strict();
-export const CrmPipelineSchema = z.object({ version: CrmRevisionSchema, name: z.string().min(1).max(80),
-  stages: z.array(CrmStageSchema).min(1).max(30) }).strict().superRefine((value, ctx) => {
+export const CrmStageRequirementSchema = z.enum(["expected_amount", "expected_close_date"]);
+export const CrmStageSchema = z.object({
+  id: CrmIdSchema, name: z.string().trim().min(1).max(80), probability: z.number().int().min(0).max(100),
+  requirements: z.array(CrmStageRequirementSchema).max(2).optional()
+}).strict();
+export const CrmPipelineDefinitionSchema = z.object({ name: z.string().trim().min(1).max(80),
+  stages: z.array(CrmStageSchema).min(1).max(30) }).strict();
+export const CrmPipelineSchema = CrmPipelineDefinitionSchema.extend({ version: CrmRevisionSchema }).superRefine((value, ctx) => {
   if (new Set(value.stages.map(stage => stage.id)).size !== value.stages.length)
     ctx.addIssue({ code: "custom", message: "阶段标识不能重复" });
+  for (const [index, stage] of value.stages.entries()) {
+    if (stage.requirements && new Set(stage.requirements).size !== stage.requirements.length)
+      ctx.addIssue({ code: "custom", path: ["stages", index, "requirements"], message: "阶段进入条件不能重复" });
+  }
 });
 export type CrmPipeline = z.infer<typeof CrmPipelineSchema>;
+export const PublishCrmPipelineSchema = CrmPipelineDefinitionSchema.extend({
+  operationId: CrmIdSchema, expectedRevision: CrmRevisionSchema, reason: z.string().trim().min(1).max(240)
+});
+export const CrmPipelineHistoryQuerySchema = z.object({
+  before: CrmRevisionSchema.optional(), limit: z.number().int().min(1).max(50).default(20)
+}).strict();
+export const CrmPipelinePublicationSchema = z.object({
+  operatorId: CrmMemberIdSchema, publishedAt: z.string().datetime(), reason: z.string().trim().min(1).max(240)
+}).strict();
+export type CrmPipelinePublication = z.infer<typeof CrmPipelinePublicationSchema>;
+export const CrmPipelineHistorySchema = z.object({
+  currentVersion: CrmRevisionSchema,
+  entries: z.array(z.object({ pipeline: CrmPipelineSchema, publication: CrmPipelinePublicationSchema.optional() }).strict()).max(50),
+  next: CrmRevisionSchema.optional()
+}).strict();
 export function initialCrmPipeline(): CrmPipeline {
   return { version: 1, name: "默认销售流程", stages: [
     { id: "qualification", name: "需求确认", probability: 10 },

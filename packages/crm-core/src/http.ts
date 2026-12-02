@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { CoreHttpContributionSchema, type CoreHttpContribution } from "@rental-os/core-contracts";
 import { CRM_CORE_ID, CRM_CORE_VERSION, CrmIdSchema, CrmConfigurationSchema, CrmReceiptLookupSchema,
-  CrmSettingsReceiptSchema, UpdateCrmSettingsSchema } from "./contracts";
+  CrmSettingsReceiptSchema, UpdateCrmSettingsSchema, PublishCrmPipelineSchema, CrmPipelineHistoryQuerySchema, CrmPipelineHistorySchema } from "./contracts";
 import { CRM_CUSTOMER_HTTP } from "./customer-http";
 import { CRM_CUSTOMER_ACCESS_HTTP } from "./customer-access-http";
 import { CRM_CONTACT_HTTP } from "./contact-http";
@@ -16,6 +16,10 @@ export const CRM_HTTP = {
     summary: "读取 CRM 配置和当前销售流程版本", response: CrmConfigurationSchema },
   updateSettings: { method: "POST", path: "settings", resource: "settings", permission: "manage", purpose: "business", startsNewBusiness: false,
     summary: "按修订更新 CRM 配置", body: UpdateCrmSettingsSchema, response: CrmSettingsReceiptSchema },
+  publishPipeline: { method: "POST", path: "settings/pipeline/publish", resource: "settings", permission: "manage", purpose: "business", startsNewBusiness: false,
+    summary: "按当前修订发布新的销售流程版本", body: PublishCrmPipelineSchema, response: CrmSettingsReceiptSchema },
+  pipelineHistory: { method: "POST", path: "settings/pipeline/history", resource: "settings", permission: "manage", purpose: "business", startsNewBusiness: false,
+    summary: "读取当前和历史销售流程版本", body: CrmPipelineHistoryQuerySchema, response: CrmPipelineHistorySchema },
   receipt: { method: "GET", path: "operations/:operationId", resource: "settings", permission: "manage", purpose: "original_receipt", startsNewBusiness: false,
     summary: "核对本人原配置操作", params: z.object({ operationId: CrmIdSchema }).strict(), response: CrmReceiptLookupSchema },
   ...CRM_CUSTOMER_HTTP, ...CRM_CUSTOMER_ACCESS_HTTP, ...CRM_CONTACT_HTTP, ...CRM_CONTACT_POINT_HTTP, ...CRM_ATTACHMENT_HTTP, ...CRM_TIMELINE_HTTP

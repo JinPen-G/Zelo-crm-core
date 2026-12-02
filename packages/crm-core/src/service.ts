@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import type { CorePrincipal } from "@rental-os/core-contracts";
 import { CrmConfigurationSchema, CrmError, CrmIdSchema, CrmSettingsSchema, UpdateCrmSettingsSchema,
+  CrmPipelineSchema, CrmPipelineHistoryQuerySchema, CrmPipelineHistorySchema, PublishCrmPipelineSchema,
   initialCrmPipeline, type CrmConfiguration, type CrmSettings, type CrmSettingsInput, type CrmSettingsReceipt, type CrmReceiptLookup } from "./contracts";
 import type { CrmAccess, CrmExecution, CrmRepository } from "./ports";
 
@@ -50,6 +51,43 @@ export class CrmSettingsService {
     });
   }
 
+  publishPipeline(principal: CorePrincipal, input: unknown): Promise<CrmSettingsReceipt> {
+    const { operationId, expectedRevision, reason, ...definition } = PublishCrmPipelineSchema.parse(input);
+    const fingerprint = createHash("sha256").update(JSON.stringify([
+      principal.tenantId, principal.subjectId, "pipeline.publish", operationId, expectedRevision, definition, reason
+    ])).digest("hex");
+    return this.run(principal, true, async (store, access) => {
+      const current = this.own(await store.settings(), access);
+      const previous = await store.receipt(operationId);
+      if (previous) {
+        if (previous.actorId !== access.userId || previous.fingerprint !== fingerprint)
+          throw new CrmError("operation_conflict", "原操作键已用于其他请求，请核对原操作");
+        return { operationId, settings: this.own(previous.settings, access) };
+      }
+      if (current.revision !== expectedRevision || Math.max(current.revision, current.pipelineVersion) >= Number.MAX_SAFE_INTEGER)
+        throw new CrmError("revision_conflict", "CRM 配置已变化，请重新读取后发布");
+      const pipeline = CrmPipelineSchema.parse({ ...definition, version: current.pipelineVersion + 1 });
+      const now = this.clock().toISOString();
+      const settings = CrmSettingsSchema.parse({ ...current, revision: current.revision + 1, pipelineVersion: pipeline.version,
+        updatedAt: now, updatedBy: access.userId });
+      await store.publishPipeline(settings, expectedRevision, pipeline, { operatorId: access.userId, publishedAt: now, reason });
+      const receipt = { operationId, settings };
+      await store.saveReceipt({ ...receipt, actorId: access.userId, fingerprint, action: "pipeline_published" });
+      return receipt;
+    }, "business", true);
+  }
+
+  pipelineHistory(principal: CorePrincipal, input: unknown) {
+    const query = CrmPipelineHistoryQuerySchema.parse(input);
+    return this.run(principal, false, async (store, access) => {
+      const settings = this.own(await store.settings(), access);
+      const entries = await store.pipelineHistory(settings.pipelineVersion, query.before, query.limit + 1);
+      const visible = entries.slice(0, query.limit);
+      return CrmPipelineHistorySchema.parse({ currentVersion: settings.pipelineVersion, entries: visible,
+        next: entries.length > query.limit ? visible.at(-1)?.pipeline.version : undefined });
+    }, "business", true);
+  }
+
   receipt(principal: CorePrincipal, operationId: string): Promise<CrmReceiptLookup> {
     CrmIdSchema.parse(operationId);
     return this.run(principal, false, async (store, access) => {
@@ -62,9 +100,9 @@ export class CrmSettingsService {
   }
 
   private run<T>(principal: CorePrincipal, mutation: boolean, work: (store: CrmRepository, access: CrmAccess) => Promise<T>,
-    purpose: "business" | "original_receipt" = "business"): Promise<T> {
+    purpose: "business" | "original_receipt" = "business", pipelineVersioning?: true): Promise<T> {
     if (principal.audience !== "operator") return Promise.reject(new CrmError("denied", "CRM 只接受租户后台身份"));
-    return this.execution.run({ principal, permission: "manage", purpose, mutation }, (store, access) => {
+    return this.execution.run({ principal, permission: "manage", purpose, mutation, pipelineVersioning }, (store, access) => {
       if (access.tenantId !== principal.tenantId || access.userId !== principal.subjectId)
         throw new CrmError("denied", "CRM 事务主体不一致");
       return work(store, access);

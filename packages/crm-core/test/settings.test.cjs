@@ -22,7 +22,7 @@ const fixedTime = '2026-11-26T03:00:00.000Z', clock = () => new Date(fixedTime);
 const errorCode = code => error => error && error.code === code;
 
 function fixture(api, manifest) {
-  const f = { state: { settings: new Map(), pipelines: new Map(), receipts: new Map(), bindings: new Map(),
+  const f = { state: { settings: new Map(), pipelines: new Map(), publications: new Map(), receipts: new Map(), bindings: new Map(),
     bindingReceipts: new Map(), locks: new Set(), audits: [] }, actor: alice, enabled: true,
     failAudit: undefined, failRevalidate: undefined, casMiss: false, overrideAccess: undefined,
     calls: [], transactions: 0, rollbacks: 0, latestHandle: undefined, latestScope: undefined };
@@ -65,6 +65,14 @@ function fixture(api, manifest) {
         assert.match(sql, /WHERE tenant_id = \? AND version = \?$/);
         const row = s.pipelines.get(key(...args)); return row ? [{ definition: clone(row) }] : [];
       }
+      if (sql.includes('FROM crm_pipeline_versions p LEFT JOIN crm_pipeline_publications r')) {
+        assert.match(sql, /ON p\.tenant_id=r\.tenant_id AND p\.version=r\.version WHERE p\.tenant_id=\? AND p\.version<=\?/);
+        const [tenant, max, before] = args, limit = args.at(-1);
+        return [...s.pipelines].filter(([storageKey, pipeline]) =>
+          JSON.parse(storageKey)[0] === tenant && pipeline.version <= max && (args.length === 3 || pipeline.version < before))
+          .map(([storageKey, definition]) => ({ version: definition.version, definition, operatorId: null, publishedAt: null, reason: null,
+            ...s.publications.get(storageKey) })).sort((a, b) => b.version - a.version).slice(0, limit);
+      }
       if (sql.includes('FROM crm_setting_operations WHERE ')) {
         assert.match(sql, /WHERE tenant_id = \? AND operation_id = \?$/);
         const row = s.receipts.get(key(...args)); return row ? [clone(row)] : [];
@@ -85,12 +93,24 @@ function fixture(api, manifest) {
         const [tenant, version, definition] = args, id = key(tenant, version);
         assert(!s.pipelines.has(id), '流程版本不能覆盖'); s.pipelines.set(id, JSON.parse(definition)); return 1;
       }
+      if (sql.startsWith('INSERT INTO crm_pipeline_publications ')) {
+        const [tenant, version, operatorId, publishedAt, reason] = args, id = key(tenant, version);
+        assert(s.pipelines.has(id) && !s.publications.has(id));
+        s.publications.set(id, { operatorId, publishedAt, reason }); return 1;
+      }
       if (sql.startsWith('INSERT INTO crm_settings ')) {
         const [tenantId, timeZone, defaultCurrency, defaultSourceId, sources, revision, pipelineVersion,
           createdBy, updatedBy, createdAt, updatedAt] = args;
         assert(!s.settings.has(tenantId), '首次设置不能覆盖'); assert(s.pipelines.has(key(tenantId, pipelineVersion)), '流程外键必须成立');
         s.settings.set(tenantId, { tenantId, timeZone, defaultCurrency, defaultSourceId, sources: JSON.parse(sources), revision,
           pipelineVersion, createdBy, updatedBy, createdAt, updatedAt }); return 1;
+      }
+      if (sql.startsWith('UPDATE crm_settings SET pipeline_version = ')) {
+        assert.match(sql, /WHERE tenant_id = \? AND revision = \? AND pipeline_version = \?$/);
+        const [pipelineVersion, revision, updatedBy, updatedAt, tenant, expectedRevision, fromVersion] = args;
+        const row = s.settings.get(tenant);
+        if (f.casMiss || !row || row.revision !== expectedRevision || row.pipelineVersion !== fromVersion) return 0;
+        s.settings.set(tenant, { ...row, pipelineVersion, revision, updatedBy, updatedAt }); return 1;
       }
       if (sql.startsWith('UPDATE crm_settings SET ')) {
         assert.match(sql, /WHERE tenant_id = \? AND revision = \? AND pipeline_version = \?$/);
@@ -678,6 +698,48 @@ async function run() {
     await assert.rejects(customers.read(bob, card.id), errorCode('not_found'));
   });
 
+  await check('销售流程发布追加不可变版本，修订与原键覆盖并发和失应答', async () => {
+    const f = fixture(api, manifest); await f.bind();
+    const original = (await f.service.read(alice)).pipeline;
+    const first = { operationId: 'publish-2', expectedRevision: 1, name: 'B2B', reason: '销售审核',
+      stages: [{ ...original.stages[1], requirements: ['expected_amount'] }, original.stages[0]] };
+    const bad = { ...first, stages: [first.stages[0], first.stages[0]] };
+    await assert.rejects(f.service.publishPipeline(alice, bad), /阶段标识不能重复/);
+    assert.equal(f.state.publications.size, 0);
+    f.casMiss = true;
+    await assert.rejects(f.service.publishPipeline(alice, first), errorCode('revision_conflict'));
+    assert.equal(f.state.pipelines.size, 1);
+    assert.equal(f.state.publications.size, 0);
+    f.casMiss = false;
+    f.failAudit = 'settings';
+    await assert.rejects(f.service.publishPipeline(alice, first), /audit failure/);
+    assert.equal(f.state.pipelines.size, 1);
+    assert.equal(f.state.receipts.size, 0);
+    f.failAudit = undefined;
+    const receipt = await f.service.publishPipeline(alice, first);
+    assert.equal(receipt.settings.pipelineVersion, 2);
+    assert.equal(receipt.settings.revision, 2);
+    assert.equal(f.state.audits.at(-1).value.action, 'pipeline_published');
+    assert.deepEqual(await f.service.publishPipeline(alice, first), receipt);
+    assert.deepEqual(await f.service.receipt(alice, first.operationId), { status: 'recorded', receipt });
+    await assert.rejects(f.service.publishPipeline(alice, { ...first, reason: 'new reason' }), errorCode('operation_conflict'));
+    const validNext = { ...first, expectedRevision: 2 };
+    const results = await Promise.allSettled([
+      f.service.publishPipeline(alice, { ...validNext, operationId: 'next-1' }),
+      f.service.publishPipeline(alice, { ...validNext, operationId: 'next-2' })
+    ]);
+    assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(results.find(result => result.status === 'rejected').reason.code, 'revision_conflict');
+    const page = await f.service.pipelineHistory(alice, { limit: 2 });
+    assert.equal(page.currentVersion, 3);
+    assert.deepEqual(page.entries.map(entry => entry.pipeline.version), [3, 2]);
+    assert.deepEqual(page.entries[1].pipeline.stages, first.stages);
+    assert.deepEqual(page.entries[1].publication, { operatorId: alice.subjectId, publishedAt: fixedTime, reason: first.reason });
+    assert.deepEqual((await f.service.pipelineHistory(alice, { before: page.next })).entries, [{ pipeline: original }]);
+    f.actor = carol; await f.bind('other-tenant');
+    assert.deepEqual((await f.service.pipelineHistory(carol, {})).entries, [{ pipeline: original }]);
+  });
+
   await check('HTTP 政策与 OpenAPI 同源；仅 operator/明确权限/原收据路径', async () => {
     const contribution = http.createCrmHttpContribution(), specification = openapi.createCrmOpenApi();
     const registered = cc.registerCoreHttpRoutes([{ manifest, contribution }]);
@@ -745,6 +807,7 @@ async function run() {
       assert(tables.includes('crm_attachment_detach_operations'));
       assert(tables.includes('crm_customer_shares'));
       assert(tables.includes('crm_customer_share_operations'));
+      assert(tables.includes('crm_pipeline_publications'));
     }
   });
   await check('标准包声明、迁移摘要与内存归档闭合；私有资料不入包', async () => {

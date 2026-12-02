@@ -1,6 +1,6 @@
 {
   "name": "@rental-os/crm-api",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "private": true,
   "license": "MIT",
   "description": "公共底座与独立 CRM Core 的受控宿主",
@@ -29,7 +29,7 @@
     "class-transformer": "^0.5.1",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
-    "@rental-os/crm-core": "0.1.7"
+    "@rental-os/crm-core": "0.1.8"
   },
   "devDependencies": {
     "@types/node": "^22.9.0"

@@ -12,7 +12,7 @@ function crmOpenApiSchema(schema: z.ZodTypeAny): Record<string, unknown> {
   if (schema instanceof z.ZodEffects) {
     const rule = schema === CrmTimeZoneSchema ? "有效 IANA 时区，由服务端 Intl.DateTimeFormat 验证"
       : schema === CrmSettingsSchema ? "来源 id 唯一，defaultSourceId 指向 active 来源"
-      : schema === CrmPipelineSchema ? "流程内阶段 id 唯一" : undefined;
+      : schema === CrmPipelineSchema ? "流程内阶段 id 唯一，阶段进入条件不得重复" : undefined;
     if (!rule || schema._def.effect.type !== "refinement") throw new Error("CRM OpenAPI 存在未登记的运行时转换或校验");
     return { ...crmOpenApiSchema(schema.innerType()), "x-crm-runtime-validation": rule };
   }

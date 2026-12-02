@@ -64,7 +64,7 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
   const audit = (transaction: Tx, receipt: CrmStoredReceipt) => input.audit.recordCoreBusinessReceipt(transaction, {
     tenantId: receipt.settings.tenantId, userId: receipt.actorId, coreId: CRM_CORE_ID,
     targetType: "crm-settings", targetId: receipt.settings.tenantId, operationId: receipt.operationId,
-    revision: receipt.settings.revision, fingerprint: receipt.fingerprint, state: "configured"
+    revision: receipt.settings.revision, fingerprint: receipt.fingerprint, state: receipt.action ?? "configured"
   });
   const execution = createMysqlCrmExecution<Tx>(input.database, {
     async authorize(transaction, request) {
@@ -85,6 +85,7 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
         // 原收据只核本人原结果，不重新开放普通业务；现有角色权限与原绑定仍须有效。
         const binding = await access.binding(transaction, scope);
         if (!binding || !isCoreVersionSupported(binding.dataVersion, CRM_DATA_READABLE)
+          || request.pipelineVersioning && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.8" })
           || revalidation && !sameBinding(originalBinding, binding))
           throw new CrmError("denied", "CRM 原绑定已变化或数据版本不可读");
         originalBinding = binding;

@@ -6,8 +6,8 @@ import { createHash } from "node:crypto";
 import { empty, join, sqltag as sql } from "@prisma/client/runtime/library";
 import type { CorePhysicalDataObservation, CoreRemovalAssessment } from "@rental-os/core-contracts";
 import type { CoreHostSqlClient, CoreHostSqlTransaction } from "@rental-os/core-host/mysql";
-import { CRM_DATA_VERSION, CrmError, CrmIdSchema, CrmMemberIdSchema, CrmPipelineSchema, CrmRevisionSchema, CrmSettingsSchema,
-  type CrmPipeline, type CrmSettings } from "./contracts";
+import { CRM_DATA_VERSION, CrmError, CrmIdSchema, CrmMemberIdSchema, CrmPipelinePublicationSchema, CrmPipelineSchema, CrmRevisionSchema, CrmSettingsSchema,
+  type CrmPipeline, type CrmPipelinePublication, type CrmSettings } from "./contracts";
 import type { CrmAccess, CrmExecution, CrmExecutionRequest, CrmRepository, CrmStoredReceipt } from "./ports";
 import { readCrmCurrentPhysicalData } from "./data-plan";
 export { readCrmCurrentPhysicalData as readCrmPhysicalData } from "./data-plan";
@@ -59,6 +59,43 @@ export class MysqlCrmRepository implements CrmRepository {
     const value = CrmPipelineSchema.parse(jsonValue(rows[0].definition));
     if (value.version !== version) throw new Error("CRM 流程定义与持久化版本不一致");
     return value;
+  }
+
+  async pipelineHistory(current: number, before: number | undefined, limit: number) {
+    const rows = await this.tx.$queryRaw<Array<{ version: number | bigint; definition: unknown;
+      operatorId: string | null; publishedAt: Date | null; reason: string | null }>>(sql`
+      SELECT p.version, p.definition, r.operator_id AS operatorId, r.published_at AS publishedAt, r.reason
+      FROM crm_pipeline_versions p LEFT JOIN crm_pipeline_publications r ON p.tenant_id=r.tenant_id AND p.version=r.version
+      WHERE p.tenant_id=${this.tenantId} AND p.version<=${current} ${before !== undefined ? sql`AND p.version<${before}` : empty}
+      ORDER BY p.version DESC LIMIT ${limit}`);
+    return rows.map(row => {
+      const pipeline = CrmPipelineSchema.parse(jsonValue(row.definition));
+      if (pipeline.version !== Number(row.version)) throw new Error("CRM 历史流程版本与定义不一致");
+      if (pipeline.version === 1 && row.operatorId === null && row.publishedAt === null && row.reason === null) return { pipeline };
+      const publication = CrmPipelinePublicationSchema.parse({
+        operatorId: row.operatorId, publishedAt: row.publishedAt?.toISOString(), reason: row.reason
+      });
+      return { pipeline, publication };
+    });
+  }
+
+  async publishPipeline(settings: CrmSettings, previousRevision: number, pipeline: CrmPipeline, publication: CrmPipelinePublication) {
+    const value = CrmSettingsSchema.parse(settings), flow = CrmPipelineSchema.parse(pipeline);
+    const record = CrmPipelinePublicationSchema.parse(publication);
+    this.own(value);
+    CrmRevisionSchema.parse(previousRevision);
+    if (flow.version < 2 || value.revision !== previousRevision + 1 || value.pipelineVersion !== flow.version
+      || value.updatedBy !== record.operatorId || value.updatedAt !== record.publishedAt)
+      throw new CrmError("revision_conflict", "发布必须按原修订指向下一版流程");
+    const insertedFlow = await this.tx.$executeRaw`INSERT INTO crm_pipeline_versions (tenant_id, version, definition)
+      VALUES (${this.tenantId}, ${flow.version}, ${JSON.stringify(flow)})`;
+    const insertedPublication = await this.tx.$executeRaw`INSERT INTO crm_pipeline_publications (tenant_id,version,operator_id,published_at,reason)
+      VALUES (${this.tenantId},${flow.version},${record.operatorId},${new Date(record.publishedAt)},${record.reason})`;
+    const changed = await this.tx.$executeRaw`UPDATE crm_settings SET pipeline_version = ${flow.version}, revision = ${value.revision},
+      updated_by = ${record.operatorId}, updated_at = ${new Date(record.publishedAt)}
+      WHERE tenant_id = ${this.tenantId} AND revision = ${previousRevision} AND pipeline_version = ${flow.version - 1}`;
+    if (insertedFlow !== 1 || insertedPublication !== 1 || changed !== 1)
+      throw new CrmError("revision_conflict", "原流程或配置修订已变化，请重新读取");
   }
 
   async initialize(settings: CrmSettings, pipeline: CrmPipeline): Promise<void> {

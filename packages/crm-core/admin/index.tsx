@@ -15,6 +15,7 @@ import { crmCustomerPages } from "./customers";
 import { crmContactPage } from "./contacts";
 import { crmContactPointPages } from "./contact-points";
 import { CrmCustomerAccessPage, customerAccessPermissions } from "./customer-access";
+import { CrmPipelineSettingsPage } from "./pipeline-settings";
 import { crmTimelinePages } from "./timeline";
 
 const manage = [{ resource: "settings", action: "manage" }];
@@ -201,6 +202,8 @@ function CrmSettingsPage({ tenantId, userId }: { tenantId: string; userId: strin
     label: text("重新读取", "Reload"), disabled: editor.busy || reconciling,
     confirmation: editor.dirty ? text("放弃未保存的修改并读取当前配置？", "Discard unsaved changes and reload the current configuration?") : undefined,
     execute: reload }];
+  actions.push({ id: "pipeline", kind: "navigate", label: text("销售流程版本", "Sales pipeline versions"), permissions: manage,
+    to: { coreId: CRM_CORE_ID, pageId: "pipeline-settings" } });
   if (journal.pending) actions.push({ id: "reconcile", kind: "command", intent: "review", permissions: manage, emphasis: "primary",
     label: text("核对原提交", "Read original submission"), disabled: editor.busy || reconciling, execute: reconcile });
   else actions.push({ id: "save", kind: "save", emphasis: "primary", permissions: manage, form, onSave: editor.submit,
@@ -236,6 +239,8 @@ export function createCrmAdmin(): CoreAdminContribution<ComponentType> {
   return { coreId: CRM_CORE_ID, implementationVersion: CRM_CORE_VERSION, pages: [
     { id: "settings", path: "/settings", title: { default: "CRM 设置", translations: { "en-US": "CRM settings" } },
       purpose: "configuration", menu: { order: 10 }, permissions: [], component: CrmSetupPage },
+    { id: "pipeline-settings", path: "/settings/pipeline", title: { default: "销售流程", translations: { "en-US": "Sales pipeline" } },
+      permissions: manage, component: CrmPipelineSettingsPage },
     ...crmCustomerPages(),
     { id: "customer-access", path: "/customers/:customerId/access", title: { default: "客户共享", translations: { "en-US": "Customer sharing" } },
       permissions: customerAccessPermissions, component: CrmCustomerAccessPage },

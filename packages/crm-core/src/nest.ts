@@ -25,6 +25,14 @@ const principalToken = Symbol("crm.principal"), applicationToken = Symbol("crm.a
 const customerAccessToken = Symbol("crm.customerAccess");
 @Controller(CRM_HTTP_BASE)
 export class CrmController {
+  @Post(CRM_HTTP.publishPipeline.path) @HttpCode(200)
+  publishPipeline(@Body() body: unknown) {
+    return this.invoke(who => this.service.publishPipeline(who, body));
+  }
+  @Post(CRM_HTTP.pipelineHistory.path) @HttpCode(200)
+  pipelineHistory(@Body() body: unknown) {
+    return this.invoke(who => this.service.pipelineHistory(who, body));
+  }
   constructor(@Inject(CrmSettingsService) private readonly service: CrmSettingsService,
     @Inject(CrmCustomerService) private readonly customers: CrmCustomerService,
     @Inject(CrmContactService) private readonly contacts: CrmContactService | null,
