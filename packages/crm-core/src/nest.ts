@@ -1,5 +1,5 @@
 /** 显式装配的 CRM HTTP 适配；身份由宿主 Guard/ALS 提供，不注册到通用平台。 */
-import { Body, Controller, Get, HttpCode, HttpException, Inject, Module, Param, Post,
+import { Body, Controller, Get, HttpCode, HttpException, Inject, Module, Param, Post, Req, Res, SetMetadata, ServiceUnavailableException,
   type DynamicModule, type FactoryProvider, type ModuleMetadata } from "@nestjs/common";
 import type { CorePrincipal } from "@rental-os/core-contracts";
 import { z } from "zod";
@@ -10,11 +10,16 @@ import { CrmCustomerService } from "./customer-service";
 import { CrmContactService } from "./contact-service";
 import { CrmContactPointService } from "./contact-point-service";
 import { CrmTimelineService } from "./timeline-service";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { finished } from "node:stream/promises";
+import { RAW_HTTP_RESPONSE } from "@rental-os/platform-server/request-id";
+import type { CrmAttachmentRuntime } from "./attachment-runtime";
 export interface CrmPrincipalAccessor { current(): CorePrincipal }
 export interface CrmHttpApplication { service: CrmSettingsService; customers: CrmCustomerService; contacts?: CrmContactService;
   contactPoints?: CrmContactPointService;
+  attachments?: CrmAttachmentRuntime;
   timeline: Pick<CrmTimelineService<never>, "list" | "recordService" | "createFollowUp" | "receipt">; principals: CrmPrincipalAccessor }
-const principalToken = Symbol("crm.principal"), applicationToken = Symbol("crm.application");
+const principalToken = Symbol("crm.principal"), applicationToken = Symbol("crm.application"), attachmentToken = Symbol("crm.attachments");
 @Controller(CRM_HTTP_BASE)
 export class CrmController {
   constructor(@Inject(CrmSettingsService) private readonly service: CrmSettingsService,
@@ -22,7 +27,8 @@ export class CrmController {
     @Inject(CrmContactService) private readonly contacts: CrmContactService | null,
     @Inject(CrmTimelineService) private readonly timelineService: CrmHttpApplication["timeline"],
     @Inject(principalToken) private readonly principals: CrmPrincipalAccessor,
-    @Inject(CrmContactPointService) private readonly contactPoints: CrmContactPointService | null = null) {}
+    @Inject(CrmContactPointService) private readonly contactPoints: CrmContactPointService | null = null,
+    @Inject(attachmentToken) private readonly attachments: CrmAttachmentRuntime | null = null) {}
   @Get(CRM_HTTP.settings.path)
   settings() { return this.invoke(who => this.service.read(who)); }
   @Post(CRM_HTTP.updateSettings.path) @HttpCode(200)
@@ -102,6 +108,69 @@ export class CrmController {
     if (!this.contactPoints) throw new CrmError("state_conflict", "当前宿主尚未装配联系方式服务");
     return this.contactPoints;
   }
+  private fileRuntime() {
+    if (!this.attachments) throw new ServiceUnavailableException("当前宿主尚未装配 CRM 附件");
+    return this.attachments;
+  }
+  @Post(CRM_HTTP.attachmentList.path) @HttpCode(200)
+  listAttachments(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.fileRuntime().list(who, CRM_HTTP.attachmentList.params.parse(params), body));
+  }
+  @Post(CRM_HTTP.attachmentBegin.path) @HttpCode(200)
+  beginAttachment(@Param() params: unknown, @Body() body: unknown, @Res({ passthrough: true }) response: ServerResponse) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return this.invoke(who => this.fileRuntime().begin(who, CRM_HTTP.attachmentBegin.params.parse(params), body));
+  }
+  @Get(CRM_HTTP.attachmentReceipt.path)
+  attachmentReceipt(@Param() params: unknown, @Res({ passthrough: true }) response: ServerResponse) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return this.invoke(who => {
+      const { sessionId, ...scope } = CRM_HTTP.attachmentReceipt.params.parse(params);
+      return this.fileRuntime().receipt(who, scope, sessionId);
+    });
+  }
+  @Post(CRM_HTTP.attachmentOperation.path) @HttpCode(200)
+  attachmentOperation(@Param() params: unknown, @Body() body: unknown, @Res({ passthrough: true }) response: ServerResponse) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return this.invoke(who => this.fileRuntime().receiptByOperation(who, CRM_HTTP.attachmentOperation.params.parse(params), body));
+  }
+  @Post(CRM_HTTP.attachmentComplete.path) @HttpCode(200)
+  completeAttachment(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => {
+      const { sessionId, ...scope } = CRM_HTTP.attachmentComplete.params.parse(params);
+      return this.fileRuntime().complete(who, scope, sessionId, body);
+    });
+  }
+  @Post(CRM_HTTP.attachmentDownload.path) @SetMetadata(RAW_HTTP_RESPONSE, true) @HttpCode(200)
+  downloadAttachment(@Param() params: unknown, @Req() request: IncomingMessage, @Res() response: ServerResponse) {
+    return this.invoke(who => {
+      if (request.headers.range !== undefined) throw new HttpException("附件仅支持完整下载", 416);
+      const { fileId, ...scope } = CRM_HTTP.attachmentDownload.params.parse(params);
+      return this.fileRuntime().download(who, scope, fileId, async (bytes, display) => {
+        if (response.destroyed) return;
+        const name = Buffer.from(display.fileName, "utf8").toString("utf8");
+        const encoded = encodeURIComponent(name).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+        response.setHeader("Cache-Control", "private, no-store");
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.setHeader("Content-Type", "application/octet-stream");
+        response.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encoded}`);
+        response.setHeader("Content-Length", bytes.length);
+        const deadline = setTimeout(() => response.destroy(), 30_000);
+        try {
+          const sent = finished(response, { cleanup: true });
+          response.end(bytes);
+          try { await sent; } catch (error) { if (!response.destroyed) throw error; }
+        } finally { clearTimeout(deadline); }
+      });
+    });
+  }
+  @Post(CRM_HTTP.attachmentDetach.path) @HttpCode(200)
+  detachAttachment(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => {
+      const { fileId, ...scope } = CRM_HTTP.attachmentDetach.params.parse(params);
+      return this.fileRuntime().detach(who, scope, fileId, body);
+    });
+  }
   private async invoke<T>(work: (principal: CorePrincipal) => Promise<T>): Promise<T> {
     try { return await work(this.principals.current()); }
     catch (error) {
@@ -125,12 +194,12 @@ export class CrmController {
 @Module({})
 export class CrmHttpModule {
   static register(service: CrmSettingsService, principals: CrmPrincipalAccessor, customers: CrmCustomerService,
-    timeline: CrmHttpApplication["timeline"], contacts?: CrmContactService, contactPoints?: CrmContactPointService): DynamicModule {
+    timeline: CrmHttpApplication["timeline"], contacts?: CrmContactService, contactPoints?: CrmContactPointService, attachments?: CrmAttachmentRuntime): DynamicModule {
     return { module: CrmHttpModule, controllers: [CrmController], providers: [
       { provide: CrmSettingsService, useValue: service }, { provide: principalToken, useValue: principals },
       { provide: CrmCustomerService, useValue: customers }, { provide: CrmTimelineService, useValue: timeline },
       { provide: CrmContactService, useValue: contacts ?? null },
-      { provide: CrmContactPointService, useValue: contactPoints ?? null }
+      { provide: CrmContactPointService, useValue: contactPoints ?? null }, { provide: attachmentToken, useValue: attachments ?? null }
     ] };
   }
   static registerFactory(options: { imports?: ModuleMetadata["imports"] } & Pick<FactoryProvider<CrmHttpApplication>, "inject" | "useFactory">): DynamicModule {
@@ -140,6 +209,7 @@ export class CrmHttpModule {
       { provide: CrmCustomerService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.customers },
       { provide: CrmContactService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.contacts ?? null },
       { provide: CrmContactPointService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.contactPoints ?? null },
+      { provide: attachmentToken, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.attachments ?? null },
       { provide: CrmTimelineService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.timeline },
       { provide: principalToken, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.principals }
     ] };

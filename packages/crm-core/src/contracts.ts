@@ -4,8 +4,8 @@ import { CrmIdSchema, CrmMemberIdSchema, CrmRevisionSchema } from "./contract-va
 export { CrmIdSchema, CrmMemberIdSchema, CrmRevisionSchema } from "./contract-values";
 
 export const CRM_CORE_ID = "crm";
-export const CRM_CORE_VERSION = "0.1.5";
-export const CRM_DATA_VERSION = "0.1.5";
+export const CRM_CORE_VERSION = "0.1.6";
+export const CRM_DATA_VERSION = "0.1.6";
 export const CRM_DATA_READABLE = Object.freeze({ minInclusive: "0.1.0", maxExclusive: "0.2.0" });
 export const CrmTimeZoneSchema = z.string().min(1).max(80).refine(value => {
   try { new Intl.DateTimeFormat("en", { timeZone: value }); return true; } catch { return false; }
@@ -57,3 +57,4 @@ export class CrmError extends Error {
 export * from "./customer-contracts";
 export * from "./contact-contracts";
 export * from "./contact-point-contracts";
+export * from "./attachment-contracts";

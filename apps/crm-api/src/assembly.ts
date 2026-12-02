@@ -15,7 +15,8 @@ import type { PlatformDatabaseClient, PublicDatabaseTransaction } from "@rental-
 import { createPublicCoreDependencies } from "@rental-os/platform-api/core-dependencies";
 import { createPublicPlatformDataPlan } from "@rental-os/platform-api/data-plan";
 import { createCrmHttpContribution } from "@rental-os/crm-core";
-import { composeCrmPlatformHost } from "@rental-os/crm-core/platform-host";
+import { composeCrmPlatformHost, createCrmAttachmentRuntime } from "@rental-os/crm-core/platform-host";
+import type { TenantIntegrationService } from "@rental-os/platform-server/tenant-integration";
 import { readCrmPhysicalData } from "@rental-os/crm-core/mysql";
 import { isDeepStrictEqual } from "node:util";
 import { requireCrmDeploymentPackage } from "./deployment-package";
@@ -27,7 +28,7 @@ export type CrmCorePackageOptions = Pick<
 >;
 
 export function composeCrmApplication(database: PlatformDatabaseClient, input: CoreDeploymentLock,
-  packageOptions: CrmCorePackageOptions = {}) {
+  packageOptions: CrmCorePackageOptions = {}, integrations?: () => TenantIntegrationService) {
   const lock = CoreDeploymentLockSchema.parse(input), pin = selectCrmDeployment(lock);
   const dependencies = createPublicCoreDependencies<PublicDatabaseTransaction>(database);
   const platformPlan = createPublicPlatformDataPlan();
@@ -72,7 +73,22 @@ export function composeCrmApplication(database: PlatformDatabaseClient, input: C
     scope: composePlatformCoreScopeReader({ ...shared, catalogue }), http: catalogue.http,
     authorizeHttp: composePlatformCoreHttpAccess(selected)
   };
-  return { crm, application, packages: composePlatformCorePackageAssembly<PublicDatabaseTransaction>({
+  const attachments = integrations && createCrmAttachmentRuntime<PublicDatabaseTransaction>({
+    authorize: crm.authorizeAttachment, audit: dependencies.audit,
+    files: {
+      store: database,
+      transaction: work => database.$transaction(work, { isolationLevel: "ReadCommitted" }),
+      runtimeConfig: (tenantId, provider, options) => {
+        if (provider !== undefined && provider !== "s3_compatible" && provider !== "aliyun_oss" && provider !== "tencent_cos")
+          return Promise.resolve(undefined);
+        return integrations().runtimeConfig("file", tenantId, provider, options);
+      },
+      assertEnabled: (tx, tenantId, config) => integrations().assertEnabledInTransaction(tx, tenantId, "file", config.provider,
+        { requireLiveTest: false, configRevision: config.revision }),
+      isUniqueConflict: error => typeof error === "object" && error !== null && "code" in error && error.code === "P2002"
+    }
+  });
+  return { crm: { ...crm, attachments }, application, packages: composePlatformCorePackageAssembly<PublicDatabaseTransaction>({
     ...packageOptions, database: dependencies.database, users: dependencies.users, catalogue,
     audit: createPlatformCorePackageAudit<PublicDatabaseTransaction>()
   }) };

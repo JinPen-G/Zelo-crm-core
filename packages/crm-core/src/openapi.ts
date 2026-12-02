@@ -6,6 +6,9 @@ import { CrmTimeZoneSchema, CrmSettingsSchema, CrmPipelineSchema } from "./contr
 
 /** 公共转换器故意拒绝 Effects；只显式记录 CRM 已知校验，不静默丢掉未来的新约束。 */
 function crmOpenApiSchema(schema: z.ZodTypeAny): Record<string, unknown> {
+  if (schema instanceof z.ZodOptional) return crmOpenApiSchema(schema.unwrap());
+  if (schema instanceof z.ZodRecord && schema.keySchema instanceof z.ZodString && schema.keySchema._def.checks.length === 0)
+    return { type: "object", additionalProperties: crmOpenApiSchema(schema.valueSchema) };
   if (schema instanceof z.ZodEffects) {
     const rule = schema === CrmTimeZoneSchema ? "有效 IANA 时区，由服务端 Intl.DateTimeFormat 验证"
       : schema === CrmSettingsSchema ? "来源 id 唯一，defaultSourceId 指向 active 来源"
@@ -37,16 +40,19 @@ export function createCrmOpenApi(): CoreOpenApiContribution {
   for (const [action, definition] of Object.entries(CRM_HTTP)) {
     const name = `crm.${action}`, parameters: unknown[] = [];
     const path = `/api/${CRM_HTTP_BASE}/${definition.path.replace(/:([a-zA-Z]+)/g, "{$1}")}`;
-    schemas[`${name}.Response`] = { type: "object", required: ["data", "requestId"], properties: {
+    const binary = "binaryResponse" in definition;
+    if ("response" in definition) schemas[`${name}.Response`] = { type: "object", required: ["data", "requestId"], properties: {
       data: crmOpenApiSchema(definition.response), requestId: { type: "string" }
     } };
     const operation: Record<string, unknown> = {
       operationId: `crm.${crmHttpActionId(action as keyof typeof CRM_HTTP)}`, summary: definition.summary, security: [{ bearerAuth: [] }],
       "x-core-permissions": [`crm:${definition.resource}:${definition.permission}`],
       "x-core-audiences": ["operator"], "x-core-purpose": definition.purpose, "x-core-starts-new-business": definition.startsNewBusiness,
-      description: "需要原operator会话、当前租户Core授权、成员分配及本动作权限。租户不从请求读取；读取范围由当前角色决定。响应沿原平台{data,requestId}信封，正文schema放在data内。",
+      description: binary ? "当前操作人须通过租户Core及对象权限检查。返回获权的完整文件字节，不支持 Range。" :
+        "需要原operator会话、当前租户Core授权、成员分配及本动作权限。租户不从请求读取；读取范围由当前角色决定。响应沿原平台{data,requestId}信封，正文schema放在data内。",
       responses: {
-        200: { description: "当前读取结果或原操作收据", content: json(`${name}.Response`) },
+        200: binary ? { description: "当前获权附件字节", content: { "application/octet-stream": { schema: { type: "string", format: "binary" } } } } :
+          { description: "当前读取结果或原操作收据", content: json(`${name}.Response`) },
         400: { description: "输入不符合业务schema", content: json("crm.Error") },
         401: { description: "原宿主会话缺失或失效，按平台统一认证错误返回" },
         403: { description: "当前Core/成员/业务授权不足", content: json("crm.Error") },

@@ -1,6 +1,6 @@
 /** 独立 CRM 适配只消费公共身份、Core 授权、事务与审计；不注册到平台壳或修改公共角色。
  * 首次绑定资格由公共绑定服务裁定，日常设置和本人原收据继续核当前 CRM 管理权限。 */
-import { isCoreVersionSupported, type CoreBinding, type CoreScopeReference, type CoreScopeRequest,
+import { isCoreVersionSupported, type CoreBinding, type CorePrincipal, type CoreScopeReference, type CoreScopeRequest,
   type CoreTransaction } from "@rental-os/core-contracts";
 import type { CoreDeploymentAvailability } from "@rental-os/core-host";
 import type { CoreHostSqlClient } from "@rental-os/core-host/mysql";
@@ -19,7 +19,10 @@ import { CrmContactPointService } from "./contact-point-service";
 import { createMysqlCrmContactPointExecution } from "./contact-point-mysql";
 import { createMysqlCrmContactExecution } from "./contact-mysql";
 import { createCrmCustomerAuthority } from "./customer-platform";
-import { createMysqlCrmCustomerExecution } from "./customer-mysql";
+import { createMysqlCrmCustomerExecution, MysqlCrmCustomerRepository } from "./customer-mysql";
+import type { CrmAttachmentScope } from "./attachment-contracts";
+import type { CrmAttachmentPermission } from "./attachment-runtime";
+export { createCrmAttachmentRuntime } from "./attachment-runtime";
 import { createCrmTimelineAuthority } from "./timeline-platform";
 import { createMysqlCrmTimelineExecution } from "./timeline-mysql";
 import { CrmTimelineService } from "./timeline-service";
@@ -31,6 +34,9 @@ export interface CrmPlatformHost<Tx extends PlatformCoreTransaction> {
   service: CrmSettingsService; customers: CrmCustomerService; contacts: CrmContactService; contactPoints: CrmContactPointService; timeline: CrmTimelineService<Tx>;
   collaborationObjects: CollaborationObjectParticipant<Tx>; principals: PlatformPrincipalAuthority<Tx>; server: CoreServerContribution;
   serviceReads: ReturnType<typeof createCrmTimelineAuthority<Tx>>["serviceReads"];
+  authorizeAttachment(tx: Tx, principal: CorePrincipal, scope: CrmAttachmentScope, action: CrmAttachmentPermission): Promise<{
+    revalidate(): Promise<void>;
+  }>;
 }
 
 function sameBinding(left: CoreBinding | undefined, right: CoreBinding | undefined): boolean {
@@ -150,6 +156,18 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
     })
   }));
   return { service: new CrmSettingsService(execution), customers, contacts, contactPoints, timeline, collaborationObjects: timelineAuthority.objects,
+    async authorizeAttachment(tx, principal, scope, action) {
+      if (scope.objectType !== "customer") throw new CrmError("denied", "该业务对象尚未接入附件");
+      const lease = await customerAuthority.authorize(tx, { principal, action: "read", purpose: "business", mutation: false },
+        "attachment", [`crm:attachment:${action}`]);
+      const customer = await new MysqlCrmCustomerRepository(tx, lease.tenantId, async () => {
+        throw new Error("Attachment authorization cannot write customers");
+      }).customer(scope.objectId, lease.userId);
+      if (!customer || customer.id !== scope.objectId || customer.tenantId !== lease.tenantId || customer.ownerId !== lease.userId
+        || customer.archived && (action === "upload" || action === "detach"))
+        throw new CrmError("not_found", "客户不可访问或当前状态不允许此附件操作");
+      return lease;
+    },
     serviceReads: timelineAuthority.serviceReads, principals, server: createCrmServer({
     resolveAuthorizedBinding, readConfiguration,
     initializationRepository(handle, scope) {

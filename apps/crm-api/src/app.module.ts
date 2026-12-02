@@ -1,9 +1,10 @@
 /** 单 CRM Nest 装配：公共 Guard/ALS、数据库与权限目录复用原实例，CRM 提供业务入口。 */
 import { Module, type ExecutionContext } from "@nestjs/common";
-import { APP_INTERCEPTOR } from "@nestjs/core";
+import { APP_INTERCEPTOR, ModuleRef } from "@nestjs/core";
 import { ConfigModule, ConfigService } from "@nestjs/config";
 import { CoreDeploymentLockSchema, type CoreDeploymentLock } from "@rental-os/core-contracts";
 import { PlatformAuthGuard, PlatformServerModule, createPlatformOpenApi } from "@rental-os/platform-server";
+import { TenantIntegrationService } from "@rental-os/platform-server/tenant-integration";
 import {
   CORE_HOST_APPLICATION, CORE_PACKAGE_ASSEMBLY, CoreHostModule, CorePackageAssemblyModule, CoreHostPermissionStartup,
   createPlatformCoreHttpAccess, createPlatformCoreOpenApi, createPlatformCorePackageAssemblyHttpAccess,
@@ -21,10 +22,10 @@ export function crmApplicationModule(input: CoreDeploymentLock) {
   const assembledToken = Symbol("crm.host-assembly");
   type Assembly = ReturnType<typeof composeCrmApplication>;
   @Module({ imports: [PlatformDatabaseModule, ConfigModule], providers: [{
-    provide: assembledToken, inject: [PlatformDatabaseClient, ConfigService],
-    useFactory: (database: PlatformDatabaseClient, config: ConfigService) => composeCrmApplication(database, lock, {
+    provide: assembledToken, inject: [PlatformDatabaseClient, ConfigService, ModuleRef],
+    useFactory: (database: PlatformDatabaseClient, config: ConfigService, modules: ModuleRef) => composeCrmApplication(database, lock, {
       storageDirectory: config.get<string>("CORE_PACKAGE_STORAGE_ROOT")
-    })
+    }, () => modules.get(TenantIntegrationService, { strict: false }))
   }], exports: [assembledToken] })
   class CrmDependenciesModule {}
   const coreModule = CoreHostModule.register({ imports: [CrmDependenciesModule], inject: [assembledToken],

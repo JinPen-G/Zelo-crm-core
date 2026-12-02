@@ -481,6 +481,100 @@ async function run() {
     assert.deepEqual(await service.basis(bob, 'second', replacement.pointId, marketing), { decision: 'unknown' });
   });
 
+  await check('附件下载复核当前授权和冻结摘要，解除关联保留原文件与收据', async () => {
+    const { createHash } = require('node:crypto');
+    const { fileStorageLocationHash } = load('@rental-os/platform-contracts/file-content-binding');
+    const { FileStoragePrimitives } = load('@rental-os/platform-server/files');
+    const { createCrmAttachmentRuntime } = build.load(path.join(path.dirname(build.exported('@rental-os/crm-core', true)), 'attachment-runtime.js'));
+    const bytes = Buffer.from('CRM sample document');
+    const contentHash = createHash('sha256').update(bytes).digest('hex');
+    const scope = { objectType: 'customer', objectId: 'customer-a' };
+    const fileId = 'file_' + 'd'.repeat(32);
+    const config = { id: 'file-provider', provider: 's3_compatible', capability: 'file', settings: {
+      bucket: 'crm-files', region: 'us-east-1', endpoint: 'https://example.test', forcePathStyle: true
+    }, credentials: { accessKeyId: 'fixture-access', secretAccessKey: 'fixture-secret' } };
+    const staging = `tenant-files/${alice.tenantId}/${fileId}/blob`;
+    const asset = { id: fileId, tenantId: alice.tenantId, businessModule: 'crm', businessType: scope.objectType, businessId: scope.objectId,
+      fileName: 'sample.txt', mimeType: 'text/plain', sizeBytes: bytes.length, storageProvider: config.provider,
+      storageKey: `${staging}.committed/0825fa55-106e-4501-8613-c0fe33331555/${contentHash}`, status: 'active', uploadedBy: alice.subjectId,
+      createdAt: clock(), updatedAt: clock(), checksum: contentHash, uploadScene: 'crm_customer_attachment',
+      metadata: { fileUploadVersion: 2, fileContentVersion: 1, contentHash, stagingStorageKey: staging, storageLocationHash: fileStorageLocationHash(config) } };
+    const session = { id: 'upload-session', tenantId: alice.tenantId, fileAssetId: fileId, status: 'completed', provider: config.provider,
+      storageKey: asset.storageKey, idempotencyKey: 'upload-operation', expiresAt: clock(), updatedAt: clock() };
+    let data = { row: { ...scope, fileAssetId: fileId, contentHash, attachedAt: fixedTime, detachedAt: null }, receipts: new Map(), audit: [] };
+    const fileAsset = { findFirst: async ({ where }) => where.tenantId === asset.tenantId && where.id === asset.id ? asset : null };
+    const fileUploadSession = { findFirst: async ({ where }) => where.tenantId === session.tenantId
+      && (where.id === session.id || where.idempotencyKey === session.idempotencyKey) ? session : null };
+    const boundary = { fileAsset, fileUploadSession };
+    let allowed = true, whileReading = () => {}, transmitted = bytes, txActive = 0;
+    const runtime = createCrmAttachmentRuntime({
+      audit: { recordCoreBusinessReceipt: async (tx, record) => { tx.state.audit.push(record); } },
+      authorize: async (_tx, principal, currentScope) => {
+        if (!allowed || principal.subjectId !== alice.subjectId || principal.tenantId !== alice.tenantId
+          || currentScope.objectId !== scope.objectId || currentScope.objectType !== scope.objectType) throw new api.CrmError('denied', 'denied');
+        return { revalidate: async () => { if (!allowed) throw new api.CrmError('denied', 'denied'); } };
+      },
+      files: { store: boundary, runtimeConfig: async () => config, assertEnabled: async () => {}, isUniqueConflict: () => false,
+        async transaction(work) {
+          const state = clone(data); ++txActive;
+          try {
+            const result = await work({ ...boundary, state,
+              async $queryRaw(parts, ...args) {
+                const sql = parts.join('?');
+                if (sql.includes('FROM crm_attachment_bindings')) {
+                  assert.deepEqual(args, [alice.tenantId, scope.objectType, scope.objectId, fileId]);
+                  return [state.row];
+                }
+                if (sql.includes('FROM crm_attachment_detach_operations')) return [state.receipts.get(args[1])].filter(Boolean);
+                throw Error('Unexpected attachment read');
+              },
+              async $executeRaw(parts, ...args) {
+                const sql = parts.join('?');
+                if (sql.includes('UPDATE crm_attachment_bindings')) state.row.detachedAt = args[0];
+                else if (sql.includes('INSERT INTO crm_attachment_detach_operations'))
+                  state.receipts.set(args[1], { fileId: args[2], actorId: args[3] });
+                else throw Error('Unexpected attachment write');
+                return 1;
+              }
+            });
+            data = state; return result;
+          } finally { --txActive; }
+        }
+      }
+    });
+    const old = Object.getOwnPropertyDescriptor(FileStoragePrimitives.prototype, 'objectRequest');
+    Object.defineProperty(FileStoragePrimitives.prototype, 'objectRequest', { configurable: true, value: async (_url, req) => {
+      assert.equal(txActive, 0); assert.equal(req.method, 'GET');
+      whileReading();
+      return new Response(transmitted, { headers: { 'content-type': asset.mimeType, 'content-length': String(bytes.length) } });
+    } });
+    let deliveries = 0;
+    const deliver = async (actual, display) => {
+      assert.equal(txActive, 0); assert.deepEqual(actual, bytes); ++deliveries;
+      assert.deepEqual(Object.keys(display).sort(), ['createdAt', 'fileAssetId', 'fileName', 'mimeType', 'sizeBytes']);
+    };
+    try {
+      const receipt = await runtime.receiptByOperation(alice, scope, { operationId: session.idempotencyKey });
+      assert.equal(receipt.sessionId, session.id); assert.equal(receipt.status, 'completed'); assert.equal(receipt.uploadUrl, undefined);
+      await runtime.download(alice, scope, fileId, deliver);
+      assert.equal(deliveries, 1);
+      await assert.rejects(runtime.download(bob, scope, fileId, deliver), errorCode('denied'));
+      whileReading = () => { allowed = false; };
+      await assert.rejects(runtime.download(alice, scope, fileId, deliver), errorCode('denied'));
+      whileReading = () => {}; allowed = true;
+      transmitted = Buffer.alloc(bytes.length, 1);
+      await assert.rejects(runtime.download(alice, scope, fileId, deliver), errorCode('state_conflict'));
+      const detach = await runtime.detach(alice, scope, fileId, { operationId: 'detach-once' });
+      assert.deepEqual(await runtime.detach(alice, scope, fileId, { operationId: 'detach-once' }), detach);
+      await assert.rejects(runtime.download(alice, scope, fileId, deliver), errorCode('not_found'));
+      assert.equal(asset.status, 'active'); assert.equal(deliveries, 1);
+      assert.deepEqual(data.audit.map(record => record.state), ['downloaded', 'detached']);
+    } finally {
+      if (old) Object.defineProperty(FileStoragePrimitives.prototype, 'objectRequest', old);
+      else delete FileStoragePrimitives.prototype.objectRequest;
+    }
+  });
+
   await check('HTTP 政策与 OpenAPI 同源；仅 operator/明确权限/原收据路径', async () => {
     const contribution = http.createCrmHttpContribution(), specification = openapi.createCrmOpenApi();
     const registered = cc.registerCoreHttpRoutes([{ manifest, contribution }]);
@@ -501,6 +595,9 @@ async function run() {
       const documented = specification.paths['/api' + route.replace(/:([A-Za-z]+)/g, '{$1}')][definition.method.toLowerCase()];
       assert.equal(documented['x-core-purpose'], policy.purpose);
       assert.deepEqual(documented['x-core-permissions'], policy.permissionCodes);
+      if ("binaryResponse" in definition) {
+        assert.deepEqual(documented.responses[200].content, { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } });
+      }
       if ('body' in definition) {
         const requestSchema = specification.schemas[`crm.${action}.Request`];
         const assertShape = (documented, schema) => {
@@ -541,6 +638,8 @@ async function run() {
       assert(tables.includes('crm_contact_points'));
       assert(tables.includes('crm_contact_preference_events'));
       assert(tables.includes('crm_contact_point_operations'));
+      assert(tables.includes('crm_attachment_bindings'));
+      assert(tables.includes('crm_attachment_detach_operations'));
     }
   });
   await check('标准包声明、迁移摘要与内存归档闭合；私有资料不入包', async () => {

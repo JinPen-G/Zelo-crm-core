@@ -11,7 +11,7 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
 }) {
   return {
     async authorize(transaction: Tx, request: CrmCustomerExecutionRequest,
-      resource: "customer" | "contact" | "contact-point" = "customer", additionalPermissions: readonly string[] = []):
+      resource: "customer" | "contact" | "contact-point" | "attachment" = "customer", additionalPermissions: readonly string[] = []):
     Promise<CrmCustomerAccess & { revalidate(): Promise<void> }> {
       if (!["read", "create", "update"].includes(request.action) || request.mutation !== (request.action !== "read")
         || !["business", "original_receipt"].includes(request.purpose) || request.purpose === "original_receipt" && request.action !== "read")
@@ -40,7 +40,8 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
         const binding = await input.access.binding(transaction, { coreId: CRM_CORE_ID, tenantId: user.tenantId });
         if (!binding || binding.container || !isCoreVersionSupported(binding.dataVersion, CRM_DATA_READABLE)
           || resource === "contact" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.4" })
-          || resource === "contact-point" && binding.dataVersion !== CRM_DATA_VERSION
+          || resource === "contact-point" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.5" })
+          || resource === "attachment" && binding.dataVersion !== CRM_DATA_VERSION
           || again && (!original || original.bindingId !== binding.bindingId || original.revision !== binding.revision || original.dataVersion !== binding.dataVersion))
           throw new CrmError("denied", "CRM 原绑定已变化或数据版本不可读");
         original = binding;
