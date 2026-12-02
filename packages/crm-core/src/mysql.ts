@@ -316,7 +316,8 @@ export async function readCrmRemoval(reader: Pick<CrmSqlTransaction, "$queryRaw"
   const business = await reader.$queryRaw<Array<{ customers: number | bigint; activities: number | bigint; tasks: number | bigint;
     contacts: number | bigint; contactReceipts: number | bigint; points: number | bigint;
     preferenceEvents: number | bigint; pointReceipts: number | bigint; attachments: number | bigint;
-    attachmentReceipts: number | bigint; customerShares: number | bigint; customerShareReceipts: number | bigint }>>(sql`
+    attachmentReceipts: number | bigint; customerShares: number | bigint; customerShareReceipts: number | bigint;
+    opportunities: number | bigint; opportunityEvents: number | bigint; opportunityReceipts: number | bigint }>>(sql`
     SELECT (SELECT COUNT(*) FROM crm_customers ${where}) AS customers,
       (SELECT COUNT(*) FROM crm_activities ${where}) AS activities,
       (SELECT COUNT(*) FROM crm_followup_tasks ${where}) AS tasks,
@@ -328,7 +329,10 @@ export async function readCrmRemoval(reader: Pick<CrmSqlTransaction, "$queryRaw"
       (SELECT COUNT(*) FROM crm_attachment_bindings ${where}) AS attachments,
       (SELECT COUNT(*) FROM crm_attachment_detach_operations ${where}) AS attachmentReceipts,
       (SELECT COUNT(*) FROM crm_customer_shares ${where}) AS customerShares,
-      (SELECT COUNT(*) FROM crm_customer_share_operations ${where}) AS customerShareReceipts`);
+      (SELECT COUNT(*) FROM crm_customer_share_operations ${where}) AS customerShareReceipts,
+      (SELECT COUNT(*) FROM crm_opportunities ${where}) AS opportunities,
+      (SELECT COUNT(*) FROM crm_opportunity_stage_events ${where}) AS opportunityEvents,
+      (SELECT COUNT(*) FROM crm_opportunity_operations ${where}) AS opportunityReceipts`);
   if (business.length !== 1) throw new Error("CRM业务依赖读取不完整");
   if (Object.values(business[0]).some(count => count > 0))
     blockers.push({ kind: "history", code: "crm_business_retained", message: "存在客户、联系人关系或服务跟进的原数据，须保留受权读取实现" });

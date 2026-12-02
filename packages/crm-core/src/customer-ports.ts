@@ -1,10 +1,15 @@
 /** 基础资料读取可由授权扩展；原写入和下游对象仍按本人范围执行。 */
 import type { CorePrincipal } from "@rental-os/core-contracts";
 import type { CrmAccess } from "./ports";
+import type { CrmOpportunityFieldAccess } from "./opportunity-service";
 import type { CrmCustomer, CrmCustomerPage, CrmCustomerQuery, CrmCustomerReceipt, CrmParty } from "./customer-contracts";
 
 export type CrmCustomerProfileRead = "shared" | "tenant";
-export interface CrmCustomerAccess extends CrmAccess { readonly scope: "own"; readonly profileRead?: CrmCustomerProfileRead }
+export interface CrmCustomerAccess extends CrmAccess {
+  readonly scope: "own";
+  readonly profileRead?: CrmCustomerProfileRead;
+  readonly opportunityFields?: CrmOpportunityFieldAccess;
+}
 export interface CrmStoredCustomerReceipt extends CrmCustomerReceipt { tenantId: string; actorId: string; fingerprint: string }
 export interface CrmCustomerRepository {
   /** 列表与总数共用当前授权谓词，读取在同一授权/对象观察锁内完成。 */

@@ -740,6 +740,90 @@ async function run() {
     assert.deepEqual((await f.service.pipelineHistory(carol, {})).entries, [{ pipeline: original }]);
   });
 
+  await check('商机绑定原流程版本，推进前检查阶段条件、修订与字段授权', async () => {
+    const folder = path.dirname(build.exported('@rental-os/crm-core', true));
+    const { CrmOpportunityService } = build.load(path.join(folder, 'opportunity-service.js'));
+    const pipeline1 = { version: 1, name: '原流程', stages: [
+      { id: 'inquiry', name: '需求确认', probability: 10 },
+      { id: 'proposal', name: '方案沟通', probability: 30, requirements: ['expected_amount'] },
+      { id: 'decision', name: '待决策', probability: 85, requirements: ['expected_close_date'] }
+    ] };
+    const pipeline2 = { version: 2, name: '新流程', stages: [{ id: 'new', name: '初步接洽', probability: 20 }] };
+    const pipelines = new Map([[1, pipeline1], [2, pipeline2]]);
+    const fields = { readAmount: true, writeAmount: true, readProbability: true, overrideProbability: true, redirectStage: false };
+    let id = 0, currentVersion = 1, failReceipt = false;
+    let state = { rows: new Map(), operations: new Map(), events: [] };
+    const service = new CrmOpportunityService({ async run(request, customerId, work) {
+      if (request.principal.subjectId !== alice.subjectId || request.principal.tenantId !== alice.tenantId || customerId !== 'customer-a')
+        throw new api.CrmError('not_found', 'fixture customer scope');
+      const snapshot = clone(state);
+      const result = await work({
+        fields,
+        configuration: async () => ({ pipeline: pipelines.get(currentVersion), defaultCurrency: 'CNY' }),
+        pipeline: async version => pipelines.get(version),
+        read: async key => snapshot.rows.get(key),
+        list: async (after, limit) => [...snapshot.rows.values()].filter(row => !after || row.id > after).slice(0, limit),
+        timeline: async (id, before, limit) => snapshot.events.filter(event => event.id === id && (!before || event.value.revision < before))
+          .map(event => event.value).sort((a, b) => b.revision - a.revision).slice(0, limit),
+        insert: async value => { snapshot.rows.set(value.id, value); },
+        update: async (value, expectedRevision) => {
+          assert.equal(snapshot.rows.get(value.id).revision, expectedRevision);
+          snapshot.rows.set(value.id, value);
+        },
+        append: async (id, value) => { snapshot.events.push({ id, value }); },
+        original: async operationId => snapshot.operations.get(operationId),
+        saveOriginal: async original => {
+          if (failReceipt) throw Error('receipt write failed');
+          assert(!snapshot.operations.has(original.receipt.operationId));
+          snapshot.operations.set(original.receipt.operationId, original);
+        }
+      });
+      state = snapshot;
+      return result;
+    } }, clock, () => 'deal-' + ++id);
+    const customerId = 'customer-a';
+    const create = { operationId: 'create-1', expectedPipelineVersion: 1, title: '企业销售' };
+    await assert.rejects(service.create(alice, customerId, { ...create, expectedCloseDate: '2026-02-30' }), errorCode('state_conflict'));
+    const receipt = await service.create(alice, customerId, create), dealId = receipt.opportunityId;
+    assert.deepEqual(await service.create(alice, customerId, create), receipt);
+    await assert.rejects(service.detail(bob, customerId, dealId), errorCode('not_found'));
+    await assert.rejects(service.detail(alice, 'other-customer', dealId), errorCode('not_found'));
+    assert.equal((await service.detail(alice, customerId, dealId)).opportunity.expectedAmount, null);
+    const proposal = { operationId: 'move-proposal', expectedRevision: 1, stageId: 'proposal', reason: '发送报价' };
+    await assert.rejects(service.move(alice, customerId, dealId, proposal), errorCode('state_conflict'));
+    const update = { operationId: 'change-amount', title: create.title, expectedRevision: 1,
+      expectedAmount: { value: '0.00', currency: 'CNY' }, expectedCloseDate: '2026-12-08',
+      probabilityOverride: { value: 27, reason: '客户已确认预算' } };
+    fields.writeAmount = false;
+    await assert.rejects(service.update(alice, customerId, dealId, update), errorCode('denied'));
+    fields.writeAmount = true;
+    await service.update(alice, customerId, dealId, update);
+    assert.deepEqual((await service.detail(alice, customerId, dealId)).opportunity.probability,
+      { source: 'manual', value: 27, reason: update.probabilityOverride.reason });
+    currentVersion = 2;
+    await assert.rejects(service.create(alice, customerId, { ...create, operationId: 'stale-pipeline' }), errorCode('revision_conflict'));
+    assert.equal((await service.options(alice, customerId)).pipeline.version, 2);
+    await assert.rejects(service.move(alice, customerId, dealId, proposal), errorCode('revision_conflict'));
+    await assert.rejects(service.move(alice, customerId, dealId, { ...proposal, expectedRevision: 2, stageId: 'decision' }), errorCode('denied'));
+    failReceipt = true;
+    await assert.rejects(service.move(alice, customerId, dealId, { ...proposal, expectedRevision: 2 }), /receipt write failed/);
+    assert.equal(state.rows.get(dealId).stageId, 'inquiry');
+    assert.equal(state.events.length, 1);
+    failReceipt = false;
+    const moved = await service.move(alice, customerId, dealId, { ...proposal, expectedRevision: 2 });
+    const detail = await service.detail(alice, customerId, dealId);
+    assert.equal(detail.pipeline.version, 1);
+    assert.deepEqual(detail.opportunity.probability, { source: 'stage', value: 30 });
+    assert.equal(detail.opportunity.expectedAmount.value, '0.00');
+    assert.deepEqual(await service.receipt(alice, customerId, proposal.operationId), { status: 'recorded', receipt: moved });
+    assert.deepEqual((await service.timeline(alice, customerId, dealId, {})).entries.map(event => event.stageId), ['proposal', 'inquiry']);
+    fields.readAmount = fields.readProbability = false;
+    const projected = await service.detail(alice, customerId, dealId);
+    assert(!('expectedAmount' in projected.opportunity) && !('probability' in projected.opportunity));
+    assert(projected.pipeline.stages.every(stage => !('probability' in stage)));
+    assert(!('expectedAmount' in (await service.list(alice, customerId, {})).rows[0]));
+  });
+
   await check('HTTP 政策与 OpenAPI 同源；仅 operator/明确权限/原收据路径', async () => {
     const contribution = http.createCrmHttpContribution(), specification = openapi.createCrmOpenApi();
     const registered = cc.registerCoreHttpRoutes([{ manifest, contribution }]);
@@ -808,6 +892,9 @@ async function run() {
       assert(tables.includes('crm_customer_shares'));
       assert(tables.includes('crm_customer_share_operations'));
       assert(tables.includes('crm_pipeline_publications'));
+      assert(tables.includes('crm_opportunities'));
+      assert(tables.includes('crm_opportunity_stage_events'));
+      assert(tables.includes('crm_opportunity_operations'));
     }
   });
   await check('标准包声明、迁移摘要与内存归档闭合；私有资料不入包', async () => {

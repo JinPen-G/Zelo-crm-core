@@ -16,6 +16,7 @@ import { crmContactPage } from "./contacts";
 import { crmContactPointPages } from "./contact-points";
 import { CrmCustomerAccessPage, customerAccessPermissions } from "./customer-access";
 import { CrmPipelineSettingsPage } from "./pipeline-settings";
+import { CrmOpportunitiesPage, crmOpportunityPagePermissions } from "./opportunities";
 import { crmTimelinePages } from "./timeline";
 
 const manage = [{ resource: "settings", action: "manage" }];
@@ -244,6 +245,8 @@ export function createCrmAdmin(): CoreAdminContribution<ComponentType> {
     ...crmCustomerPages(),
     { id: "customer-access", path: "/customers/:customerId/access", title: { default: "客户共享", translations: { "en-US": "Customer sharing" } },
       permissions: customerAccessPermissions, component: CrmCustomerAccessPage },
+    { id: "customer-opportunities", path: "/customers/:customerId/opportunities", title: { default: "客户商机", translations: { "en-US": "Customer opportunities" } },
+      permissions: crmOpportunityPagePermissions, component: CrmOpportunitiesPage },
     crmContactPage(), ...crmContactPointPages(), ...crmTimelinePages()
   ] };
 }

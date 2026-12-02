@@ -12,7 +12,7 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
 }) {
   return {
     async authorize(transaction: Tx, request: CrmCustomerExecutionRequest,
-      resource: "customer" | "contact" | "contact-point" | "attachment" | "access" = "customer", additionalPermissions: readonly string[] = []):
+      resource: "customer" | "contact" | "contact-point" | "attachment" | "access" | "opportunity" = "customer", additionalPermissions: readonly string[] = []):
     Promise<CrmCustomerAccess & { revalidate(): Promise<void> }> {
       if (!["read", "create", "update"].includes(request.action) || request.mutation !== (request.action !== "read")
         || !["business", "original_receipt"].includes(request.purpose) || request.purpose === "original_receipt" && request.action !== "read")
@@ -44,7 +44,7 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
             WHERE tenant_id=${user.tenantId} AND core_id=${CRM_CORE_ID} AND user_id=${user.id} FOR UPDATE`;
           const assignment = rows[0] && MemberCoreAssignmentSchema.parse({ ...rows[0], revision: Number(rows[0].revision),
             tenantId: user.tenantId, userId: user.id, coreId: CRM_CORE_ID });
-          if (!assignment || assignment.state !== "assigned") throw new CrmError("denied", "当前成员无法读取联系人原结果");
+          if (!assignment || assignment.state !== "assigned") throw new CrmError("denied", "当前成员无法读取 CRM 原结果");
         }
         const binding = await input.access.binding(transaction, { coreId: CRM_CORE_ID, tenantId: user.tenantId });
         if (!binding || binding.container || !isCoreVersionSupported(binding.dataVersion, CRM_DATA_READABLE)
@@ -52,6 +52,7 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
           || resource === "contact-point" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.5" })
           || resource === "attachment" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.6" })
           || resource === "access" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.7" })
+          || resource === "opportunity" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.9" })
           || again && (!original || original.bindingId !== binding.bindingId || original.revision !== binding.revision || original.dataVersion !== binding.dataVersion))
           throw new CrmError("denied", "CRM 原绑定已变化或数据版本不可读");
         original = binding;
@@ -60,11 +61,19 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
         if (current.isSaasAdmin || current.dataScope !== user.dataScope
           || !canManageGrants(current) || permissions.some(permission => !hasEffectivePermission(current.permissions, permission)))
           throw new CrmError("denied", "CRM 客户授权已变化");
-        return { user: current, profileRead: profile(current, binding) };
+        const explicit = (action: string) => current.permissions.includes(`crm:opportunity:${action}`);
+        const opportunityFields = resource === "opportunity" ? {
+          readAmount: explicit("amount-read"), writeAmount: explicit("amount-read") && explicit("amount-write"),
+          readProbability: explicit("probability-read"), overrideProbability: explicit("probability-read") && explicit("probability-override"),
+          redirectStage: explicit("stage-redirect")
+        } : undefined;
+        return { user: current, profileRead: profile(current, binding), opportunityFields };
       };
-      const { user, profileRead } = await verify(false);
-      return { tenantId: user.tenantId, userId: user.id, scope: "own", profileRead, revalidate: async () => {
-        if ((await verify(true)).profileRead !== profileRead) throw new CrmError("denied", "客户资料范围已变化");
+      const { user, profileRead, opportunityFields } = await verify(false);
+      return { tenantId: user.tenantId, userId: user.id, scope: "own", profileRead, opportunityFields, revalidate: async () => {
+        const current = await verify(true);
+        if (current.profileRead !== profileRead || JSON.stringify(current.opportunityFields) !== JSON.stringify(opportunityFields))
+          throw new CrmError("denied", "CRM 可访问范围已变化");
       } };
     },
     audit(transaction: Tx, receipt: CrmStoredCustomerReceipt): Promise<void> {

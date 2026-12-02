@@ -1,6 +1,6 @@
 {
   "name": "@rental-os/crm-core",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "private": true,
   "license": "MIT",
   "description": "独立CRM客户、原服务记录与受权跟进",
@@ -40,6 +40,9 @@
       ],
       "timeline-contracts": [
         "dist/timeline-contracts.d.ts"
+      ],
+      "opportunity-contracts": [
+        "dist/opportunity-contracts.d.ts"
       ]
     }
   },
@@ -88,6 +91,10 @@
     "./timeline-contracts": {
       "types": "./dist/timeline-contracts.d.ts",
       "default": "./dist/timeline-contracts.js"
+    },
+    "./opportunity-contracts": {
+      "types": "./dist/opportunity-contracts.d.ts",
+      "default": "./dist/opportunity-contracts.js"
     }
   },
   "scripts": {

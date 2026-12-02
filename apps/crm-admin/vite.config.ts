@@ -57,7 +57,7 @@ export default defineConfig(({ mode }) => {
       "@rental-os/platform-core-host/core-package-ports",
       "@rental-os/platform-core-host/core-package-selection/protocol", "@rental-os/platform-core-host/core-package-preparation/protocol",
       "@rental-os/platform-core-host/core-package-source-protocol",
-      "@rental-os/crm-core/contracts", "@rental-os/crm-core/timeline-contracts", "@rental-os/platform-contracts",
+      "@rental-os/crm-core/contracts", "@rental-os/crm-core/timeline-contracts", "@rental-os/crm-core/opportunity-contracts", "@rental-os/platform-contracts",
       "@rental-os/platform-contracts/automation", "@rental-os/platform-contracts/commerce",
       "@rental-os/platform-contracts/service-identities", "@rental-os/platform-contracts/federation",
       "@rental-os/platform-contracts/external-webhooks", "@rental-os/platform-contracts/connectors",
