@@ -10,7 +10,7 @@
     "dev": "vite --configLoader runner --host 127.0.0.1 --strictPort",
     "prebuild": "npm run build -w @rental-os/platform-core-host",
     "build": "tsc -p tsconfig.json && vite build --configLoader runner",
-    "build:collaboration": "tsc -p tsconfig.json && vite build --configLoader runner --mode rental-collaboration",
+    "build:collaboration": "tsc -p tsconfig.rental-collaboration.json && vite build --configLoader runner --mode rental-collaboration",
     "dev:collaboration": "vite --configLoader runner --mode rental-collaboration --host 127.0.0.1 --strictPort",
     "prelint": "npm run build -w @rental-os/platform-core-host",
     "lint": "tsc -p tsconfig.json"
@@ -28,6 +28,8 @@
     "react-dom": "19.2.8",
     "react-router-dom": "7.18.2"
   },
+  "peerDependencies": { "@rental-os/rental-core": "0.2.2" },
+  "peerDependenciesMeta": { "@rental-os/rental-core": { "optional": true } },
   "devDependencies": {
     "@tailwindcss/vite": "4.3.3",
     "@types/node": "22.20.1",

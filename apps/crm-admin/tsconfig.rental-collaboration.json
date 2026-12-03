@@ -1,0 +1,4 @@
+{
+  "extends": "./tsconfig.json",
+  "include": ["src/rental-collaboration-main.tsx", "src/vite-env.d.ts", "vite.config.ts"]
+}

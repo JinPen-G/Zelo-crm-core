@@ -6,6 +6,10 @@
 
 ## 装配入口
 
+双 Core 模式使用独立的 [rental-collaboration-main.tsx](src/rental-collaboration-main.tsx)，同时登记 Rental 与 CRM 的正式页面贡献。Rental 原经营空间、通知、公共管理页与 CRM 共用一份浏览器会话、运输和公共后台外壳；未获 Core 成员或业务权限的页面仍不可访问。单 CRM 模式不导入 Rental。
+
+本地开发可显式设置 `VITE_SHOW_ACCOUNT_SHORTCUTS=true`，展示原 `demo/admin`、`demo2/admin`、`platform/admin` 填号及演示密码设置。服务端仍须显式选择原 `personal-demo` 部署配置及 `LOCAL_DEMO_PASSWORD_RESET_ENABLED=true`；只在 loopback 开发环境使用，前端开关不授予重置权限。该入口不生成或覆盖业务数据。
+
 - [main.tsx](src/main.tsx)：注册 CRM 页面贡献，并创建唯一公共浏览器会话与后台应用。当前 Core 提供 `/cores/crm/settings` 配置页；宿主不复制页面或业务实现。
 - [vite.config.ts](vite.config.ts)：读取显式部署锁，经 `requireCorePackagePin` 核对实际安装标准包的身份、版本、源码来源及完整摘要，再把清单交给前端。仅接受一个 `crm` Core，拒绝其他 Core 和未接入的数据能力；同时确认 npm 的后台正式出口就是清单声明入口。
 - [CRM 页面](../../packages/crm-core/admin/index.tsx)：首次绑定、日常设置与原操作核对的唯一呈现。公共页面接入和会话约束见[平台 SDK](https://github.com/JinPen-G/Zelo/blob/bfaa1bfe752ec2e0f10ad4a0086251dae751d524/packages/platform-admin/src/core/README.md)。
