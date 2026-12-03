@@ -3,13 +3,19 @@ import type { CorePrincipal } from "@rental-os/core-contracts";
 import type { CrmLead, CrmLeadQuery, CrmLeadPoolQuery, CrmLeadPoolEntry, CrmLeadReceipt, CrmLeadVersion } from "./lead-contracts";
 import type { CrmCustomerAccessCandidateQuerySchema, CrmCustomerAccessCandidatesSchema } from "./customer-access-contracts";
 import type { z } from "zod";
+import type { CrmLeadContactPointUnit } from "./lead-contact-point-service";
+import type { CrmContactPreference } from "./contact-point-contracts";
 
 export type CrmLeadOperation = "read" | "create" | "update" | "follow" | "invalidate" | "restore" | "assign" | "return-pool" | "pool-read" | "claim";
-export type CrmLeadRequest = { principal: CorePrincipal; action: CrmLeadOperation; purpose: "business" | "original_receipt" };
+export type CrmLeadRequest = { principal: CorePrincipal; action: CrmLeadOperation; purpose: "business" | "original_receipt";
+  contactPoint?: { action: "read" | "create" | "update"; wideDenial: boolean };
+  contactPath?: { pointId: string; channel: CrmContactPreference["channel"] } };
 export type CrmLeadAccess = { tenantId: string; userId: string; readTenant: boolean; assignTenant: boolean;
-  assign: boolean; readPool: boolean; claim: boolean; returnPool: boolean };
+  assign: boolean; readPool: boolean; claim: boolean; returnPool: boolean; contactPointsAvailable?: boolean };
 export type CrmOriginalLead = { actorId: string; fingerprint: string; receipt: CrmLeadReceipt };
 export interface CrmLeadUnit {
+  contactPoints?(leadId: string): CrmLeadContactPointUnit;
+  qualifyContactPath?(leadId: string, pointId: string, channel: CrmContactPreference["channel"]): Promise<{ pointRevision: number } | undefined>;
   options(): Promise<{ timeZone: string; sources: Array<{ id: string; name: string }> }>;
   sourceActive(id: string): Promise<boolean>;
   list(query: CrmLeadQuery): Promise<{ rows: CrmLead[]; total: number }>;

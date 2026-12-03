@@ -135,16 +135,17 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
         } : undefined;
         return { user: current, profileRead: profile(current, binding), opportunityFields, historyCategories: historyCategories(current),
           opportunityProjections: isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.19" }),
+          leadContactPoints: isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.21" }),
           handoffTenant: Boolean(request.customerHandoff && current.dataScope === "all" && current.permissions.includes("crm:customer:read-tenant")
             && current.permissions.includes("crm:opportunity:transfer-tenant")) };
       };
-      const { user, profileRead, opportunityFields, historyCategories: categories, opportunityProjections, handoffTenant } = await verify(false);
+      const { user, profileRead, opportunityFields, historyCategories: categories, opportunityProjections, handoffTenant, leadContactPoints } = await verify(false);
       return { tenantId: user.tenantId, userId: user.id, scope: "own", profileRead, opportunityFields, historyCategories: categories,
-        opportunityProjections, handoffTenant, revalidate: async () => {
+        opportunityProjections, handoffTenant, leadContactPoints, revalidate: async () => {
         const current = await verify(true);
         if (current.profileRead !== profileRead || JSON.stringify(current.opportunityFields) !== JSON.stringify(opportunityFields)
           || JSON.stringify(current.historyCategories) !== JSON.stringify(categories) || current.handoffTenant !== handoffTenant
-          || current.opportunityProjections !== opportunityProjections)
+          || current.opportunityProjections !== opportunityProjections || current.leadContactPoints !== leadContactPoints)
           throw new CrmError("denied", "CRM 可访问范围已变化");
       } };
     },

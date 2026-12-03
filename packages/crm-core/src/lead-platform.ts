@@ -16,6 +16,13 @@ export function createCrmLeadAuthority<Tx extends PlatformCoreTransaction>(input
     const actions = ["read", "create", "update", "follow", "invalidate", "restore", "assign", "return-pool", "pool-read", "claim"];
     if (!actions.includes(request.action) || !["business", "original_receipt"].includes(request.purpose))
       throw new CrmError("denied", "线索动作未登记");
+    if (request.contactPoint && (!["read", "create", "update"].includes(request.contactPoint.action)
+      || request.action !== (request.contactPoint.action === "read" ? "read" : "update")
+      || request.purpose === "original_receipt" && request.contactPoint.action !== "read"
+      || request.contactPoint.wideDenial && request.contactPoint.action !== "update"))
+      throw new CrmError("denied", "线索联系方式用途不一致");
+    if (request.contactPath && (request.action !== "follow" || request.purpose !== "business" || request.contactPoint))
+      throw new CrmError("denied", "联系路径只用于当前线索跟进资格核定");
     const lease = await input.principals.lock(tx, request.principal, request.principal.tenantId);
     const explicit = (user: SystemUserRow, action: string) => user.permissions.includes(`crm:lead:${action}`);
     const effective = (user: SystemUserRow, action: string) => hasEffectivePermission(user.permissions, `crm:lead:${action}`);
@@ -23,10 +30,16 @@ export function createCrmLeadAuthority<Tx extends PlatformCoreTransaction>(input
       const readTenant = user.dataScope === "all" && explicit(user, "read-tenant"), assign = explicit(user, "assign");
       return { tenantId: user.tenantId, userId: user.id, readTenant, assign, assignTenant: readTenant && assign && explicit(user, "assign-tenant"),
         readPool: explicit(user, "pool-read"), claim: explicit(user, "pool-read") && explicit(user, "claim")
-          && effective(user, "update") && effective(user, "follow"), returnPool: explicit(user, "return-pool") };
+          && effective(user, "update") && effective(user, "follow"), returnPool: explicit(user, "return-pool"),
+        contactPointsAvailable: Boolean(binding && isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.21" })
+          && hasEffectivePermission(user.permissions, "crm:lead-contact-point:read")) };
     };
     const permissions = (user: SystemUserRow) => {
       if (!effective(user, "read")) return false;
+      if (request.contactPoint && (!hasEffectivePermission(user.permissions, "crm:lead-contact-point:read")
+        || !hasEffectivePermission(user.permissions, `crm:lead-contact-point:${request.contactPoint.action}`)
+        || request.contactPoint.wideDenial && !user.permissions.includes("crm:lead-contact-point:scope-denial"))) return false;
+      if (request.contactPath && !hasEffectivePermission(user.permissions, "crm:lead-contact-point:read")) return false;
       if (["assign", "claim", "pool-read", "return-pool"].includes(request.action) && !explicit(user, request.action)) return false;
       if (!effective(user, request.action) || request.action === "restore" && !explicit(user, "assign")) return false;
       return request.action !== "claim" || flags(user).claim;
@@ -39,7 +52,7 @@ export function createCrmLeadAuthority<Tx extends PlatformCoreTransaction>(input
       if (request.purpose === "business") {
         await input.access.requireMember(tx, user, CRM_CORE_ID);
         await input.access.requireBusinessAdmission(tx, CRM_CORE_ID);
-        if (request.action === "create") await input.access.requireNewBusiness(tx, user.tenantId);
+        if (request.action === "create" || request.contactPoint?.action === "create") await input.access.requireNewBusiness(tx, user.tenantId);
       } else {
         const [row] = await tx.$queryRaw<Array<{ state: string; revision: number | bigint; operationId: string }>>`
           SELECT state,revision,operation_id AS operationId FROM platform_member_core_assignments
@@ -49,7 +62,8 @@ export function createCrmLeadAuthority<Tx extends PlatformCoreTransaction>(input
         if (!assignment || assignment.state !== "assigned") throw new CrmError("denied", "当前成员不能核对 CRM 线索原结果");
       }
       const current = await input.access.binding(tx, { coreId: CRM_CORE_ID, tenantId: user.tenantId });
-      if (!current || current.container || !isCoreVersionSupported(current.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.20" })
+      if (!current || current.container || !isCoreVersionSupported(current.dataVersion,
+        { ...CRM_DATA_READABLE, minInclusive: request.contactPoint || request.contactPath ? "0.1.21" : "0.1.20" })
         || again && (!binding || binding.bindingId !== current.bindingId || binding.revision !== current.revision || binding.dataVersion !== current.dataVersion))
         throw new CrmError("denied", "当前 CRM 绑定尚未提供线索数据或已经变化");
       binding = current;

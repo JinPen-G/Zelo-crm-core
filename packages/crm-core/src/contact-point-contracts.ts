@@ -15,6 +15,7 @@ export const CrmContactPreferenceInputSchema = z.object({
   channel: CrmContactChannelSchema, purpose: CrmContactPurposeSchema, decision: CrmContactDecisionSchema,
   scope: CrmContactEvidenceScopeSchema, source, observedAt: z.string().datetime()
 }).strict();
+export type CrmContactPreferenceInput = z.infer<typeof CrmContactPreferenceInputSchema>;
 export const CrmContactPreferenceSchema = CrmContactPreferenceInputSchema.extend({
   recordedBy: CrmMemberIdSchema, recordedAt: z.string().datetime(), revision: CrmRevisionSchema
 }).strict();

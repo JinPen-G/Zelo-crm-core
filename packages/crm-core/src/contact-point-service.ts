@@ -9,7 +9,7 @@ import {
   ChangeCrmContactPointSchema, CreateCrmContactPointSchema, CrmContactBasisQuerySchema, CrmContactPointPageSchema, CrmContactPointQuerySchema,
   CrmContactPointReceiptQuerySchema, CrmContactPointReceiptSchema, CrmContactPointSchema, CrmContactPreferenceSchema,
   type CrmContactPoint, type CrmContactPointQuery, type CrmContactPointReceipt, type CrmContactPointReceiptLookup,
-  type CrmContactPreference
+  type CrmContactPreference, type CrmContactPreferenceInput
 } from "./contact-point-contracts";
 
 export interface CrmContactPointRelation { customerId: string; contactId?: string }
@@ -50,6 +50,20 @@ export function normalizeCrmContactPoint(kind: CrmContactPoint["kind"], value: s
 
 export const sameContactPointRelation = (left: CrmContactPointRelation, right: CrmContactPointRelation) =>
   left.customerId === right.customerId && left.contactId === right.contactId;
+
+/** 客户和线索沿同一确定规则核联系证据；地址相同不授同意，普通编辑不能解除拒绝。 */
+export function nextCrmContactPreference(point: Pick<CrmContactPoint, "kind" | "revision" | "preferences">,
+  evidence: CrmContactPreferenceInput, recordedBy: string, now: string): CrmContactPreference {
+  const at = new Date(evidence.observedAt), last = point.preferences.find(p => p.channel === evidence.channel && p.purpose === evidence.purpose);
+  if (!Number.isFinite(at.getTime()) || at.toISOString().slice(0, 19) !== evidence.observedAt.slice(0, 19) || at.getTime() > Date.parse(now)
+    || (point.kind === "email") !== (evidence.channel === "email") || evidence.decision !== "denied" && evidence.scope !== "relationship")
+    throw new CrmError("state_conflict", "联系依据的渠道、范围或发生时间不符合要求");
+  if (last && evidence.decision !== "denied" && at.getTime() < Date.parse(last.observedAt))
+    throw new CrmError("state_conflict", "已有更晚的联系依据");
+  if (last?.decision === "denied" && evidence.decision !== "denied")
+    throw new CrmError("state_conflict", "已有明确拒绝，普通编辑不能解除");
+  return CrmContactPreferenceSchema.parse({ ...evidence, observedAt: at.toISOString(), revision: point.revision + 1, recordedBy, recordedAt: now });
+}
 
 export class CrmContactPointService {
   constructor(private readonly execution: CrmContactPointExecution, private readonly clock: () => Date = () => new Date(),
@@ -112,16 +126,7 @@ export class CrmContactPointService {
         if (point.retiredAt) throw new CrmError("state_conflict", "已停用的联系方式只能补录明确拒绝");
       }
       const match = (item: CrmContactPreference) => item.channel === evidence.channel && item.purpose === evidence.purpose;
-      const last = point.preferences.find(match);
-      if ((point.kind === "email") !== (evidence.channel === "email")
-        || evidence.decision !== "denied" && evidence.scope !== "relationship"
-        || Date.parse(evidence.observedAt) > Date.parse(now))
-        throw new CrmError("state_conflict", "联系依据的渠道、范围或发生时间不符合要求");
-      if (last && evidence.decision !== "denied" && Date.parse(evidence.observedAt) < Date.parse(last.observedAt))
-        throw new CrmError("state_conflict", "已有更晚的联系依据");
-      if (last?.decision === "denied" && evidence.decision !== "denied")
-        throw new CrmError("state_conflict", "已有明确拒绝，普通编辑不能解除");
-      const event = CrmContactPreferenceSchema.parse({ ...evidence, revision, recordedBy: access.userId, recordedAt: now });
+      const event = nextCrmContactPreference(point, evidence, access.userId, now);
       const changed = CrmContactPointSchema.parse({ ...point, revision, preferences: [...point.preferences.filter(item => !match(item)), event] });
       await store.update({ ...current, point: changed }, point.revision, event);
       return this.record(store, access, changed, command.operationId, "preference_recorded", fingerprint);

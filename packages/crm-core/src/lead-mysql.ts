@@ -10,6 +10,7 @@ import { MysqlCrmRepository } from "./mysql";
 import { CrmLeadPoolEntrySchema, CrmLeadReceiptSchema, CrmLeadSchema, CrmLeadVersionSchema,
   type CrmLead, type CrmLeadQuery, type CrmLeadPoolQuery } from "./lead-contracts";
 import { lockCrmServiceMember } from "./collaboration-services";
+import { createMysqlCrmLeadContactPointUnit } from "./lead-contact-point-mysql";
 import type { CrmLeadAccess, CrmLeadExecution, CrmLeadRequest, CrmLeadUnit } from "./lead-ports";
 
 const json = (value: unknown) => typeof value === "string" ? JSON.parse(value) : value;
@@ -25,7 +26,7 @@ function decode(row: Row, tenantId: string) {
     || lead.kind !== row.kind || lead.sourceId !== row.sourceId || lead.demand !== row.demand
     || lead.createdAt !== row.createdAt.toISOString() || lead.updatedAt !== row.updatedAt.toISOString()
     || (lead.state === "invalid") !== Boolean(lead.invalidReason) || (lead.state === "converted") !== Boolean(lead.conversionId)
-    || lead.state === "following" && (!lead.ownerId || !lead.engagement))
+    || lead.state === "following" && (!lead.ownerId || !lead.engagement && !lead.contactPath))
     throw new CrmError("state_conflict", "线索持久化状态或主关联不一致");
   return lead;
 }
@@ -53,6 +54,27 @@ export function createMysqlCrmLeadExecution<Tx extends PlatformCoreTransaction>(
       return requestFingerprint([id, user.isActive, user.mustChangePassword, user.dataScope, [...user.permissions].sort(), String(assignment.revision)]);
     };
     const unit: CrmLeadUnit = {
+      contactPoints(leadId) {
+        if (!request.contactPoint) throw new CrmError("denied", "当前线索事务不允许联系方式操作");
+        return createMysqlCrmLeadContactPointUnit(tx, access, leadId, async () => {
+          const lead = await unit.read(leadId);
+          if (!lead || lead.ownerId !== userId) throw new CrmError("not_found", "线索联系方式不在当前本人范围");
+          return lead;
+        }, input.audit);
+      },
+      async qualifyContactPath(leadId, pointId, channel) {
+        if (request.action !== "follow" || !request.contactPath || request.contactPath.pointId !== pointId || request.contactPath.channel !== channel)
+          throw new CrmError("denied", "当前事务未授权此联系路径核定");
+        const points = createMysqlCrmLeadContactPointUnit(tx, access, leadId, async () => {
+          const lead = await unit.read(leadId); if (!lead || lead.ownerId !== userId) throw new CrmError("not_found", "联系路径不在本人线索范围"); return lead;
+        }, input.audit);
+        const lead = await points.lead(); if (lead.archived || !["new", "following"].includes(lead.state)) return;
+        const current = await points.read(pointId); if (!current || current.point.retiredAt
+          || (current.point.kind === "email") !== (channel === "email")
+          || !current.point.preferences.some(p => p.channel === channel && p.purpose === "sales_follow_up" && p.decision === "allowed")
+          || await points.hasHold(current, channel, "sales_follow_up")) return;
+        return { pointRevision: current.point.revision };
+      },
       async options() {
         const settings = await configuration.settings();
         if (!settings) throw new CrmError("not_initialized", "CRM 尚未完成配置");

@@ -19,7 +19,7 @@ export const CRM_LEAD_HTTP = {
   leadCreate: { ...read, method: "POST", permission: "create", startsNewBusiness: true, path: "leads", summary: "创建本人线索",
     body: CreateCrmLeadSchema, response: CrmLeadReceiptSchema },
   leadUpdate: { ...mutation, permission: "update", path: "leads/:leadId/update", summary: "按修订修改本人线索", body: UpdateCrmLeadSchema },
-  leadFollow: { ...mutation, permission: "follow", path: "leads/:leadId/follow", summary: "依据实际接洽开始跟进", body: FollowCrmLeadSchema },
+  leadFollow: { ...mutation, permission: "follow", path: "leads/:leadId/follow", summary: "依据当前可用联系路径或实际接洽开始跟进", body: FollowCrmLeadSchema },
   leadInvalidate: { ...mutation, permission: "invalidate", path: "leads/:leadId/invalidate", summary: "记录线索无效原因", body: InvalidateCrmLeadSchema },
   leadRestore: { ...mutation, permission: "restore", path: "leads/:leadId/restore", summary: "沿原线索编号恢复并核定归属", body: RestoreCrmLeadSchema },
   leadAssign: { ...mutation, permission: "assign", path: "leads/:leadId/assign", summary: "将可管理线索分配给有效成员", body: AssignCrmLeadSchema },

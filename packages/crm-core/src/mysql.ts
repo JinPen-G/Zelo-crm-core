@@ -320,7 +320,8 @@ export async function readCrmRemoval(reader: Pick<CrmSqlTransaction, "$queryRaw"
     opportunities: number | bigint; opportunityEvents: number | bigint; opportunityReceipts: number | bigint; opportunityCloses: number | bigint; stakeholders: number | bigint; closeFiles: number | bigint; opportunityTasks: number | bigint; closeTasks: number | bigint; manualActivities: number | bigint; manualActivityVersions: number | bigint; manualActivityOperations: number | bigint;
     customerTasks: number | bigint; customerTaskVersions: number | bigint; customerTaskOperations: number | bigint; taskReminders: number | bigint;
     handoffOperations: number | bigint; handoffPreviews: number | bigint; opportunityProjections: number | bigint;
-    leads: number | bigint; leadVersions: number | bigint; leadOperations: number | bigint }>>(sql`
+    leads: number | bigint; leadVersions: number | bigint; leadOperations: number | bigint;
+    leadPoints: number | bigint; leadPreferences: number | bigint; leadPointOperations: number | bigint }>>(sql`
     SELECT (SELECT COUNT(*) FROM crm_customers ${where}) AS customers,
       (SELECT COUNT(*) FROM crm_activities ${where}) AS activities,
       (SELECT COUNT(*) FROM crm_followup_tasks ${where}) AS tasks,
@@ -353,7 +354,10 @@ export async function readCrmRemoval(reader: Pick<CrmSqlTransaction, "$queryRaw"
       (SELECT COUNT(*) FROM crm_opportunity_customer_access ${where}) AS opportunityProjections,
       (SELECT COUNT(*) FROM crm_leads ${where}) AS leads,
       (SELECT COUNT(*) FROM crm_lead_versions ${where}) AS leadVersions,
-      (SELECT COUNT(*) FROM crm_lead_operations ${where}) AS leadOperations`);
+      (SELECT COUNT(*) FROM crm_lead_operations ${where}) AS leadOperations,
+      (SELECT COUNT(*) FROM crm_lead_contact_points ${where}) AS leadPoints,
+      (SELECT COUNT(*) FROM crm_lead_contact_preference_events ${where}) AS leadPreferences,
+      (SELECT COUNT(*) FROM crm_lead_contact_point_operations ${where}) AS leadPointOperations`);
   if (business.length !== 1) throw new Error("CRM业务依赖读取不完整");
   if (Object.values(business[0]).some(count => count > 0))
     blockers.push({ kind: "history", code: "crm_business_retained", message: "存在客户、联系人关系或服务跟进的原数据，须保留受权读取实现" });

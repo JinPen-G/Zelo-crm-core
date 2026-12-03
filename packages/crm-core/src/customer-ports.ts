@@ -13,6 +13,7 @@ export interface CrmCustomerAccess extends CrmAccess {
   readonly historyCategories?: CrmHistoryCategory[];
   readonly opportunityProjections?: boolean;
   readonly handoffTenant?: boolean;
+  readonly leadContactPoints?: boolean;
 }
 export interface CrmStoredCustomerReceipt extends CrmCustomerReceipt { tenantId: string; actorId: string; fingerprint: string }
 export interface CrmCustomerRepository {

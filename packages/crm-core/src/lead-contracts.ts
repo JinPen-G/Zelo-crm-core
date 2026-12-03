@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { CrmIdSchema, CrmMemberIdSchema, CrmRevisionSchema, CrmTaskReminderTimeSchema } from "./contract-values";
 import { CrmCustomerNameSchema } from "./customer-contracts";
+import { CrmContactChannelSchema } from "./contact-point-contracts";
 
 export const CrmLeadStateSchema = z.enum(["new", "following", "invalid", "converted"]);
 export const CrmLeadKindSchema = z.enum(["unknown", "organization", "person"]);
@@ -17,6 +18,8 @@ export const CrmLeadSchema = CrmLeadFieldsSchema.extend({
   tenantId: CrmIdSchema, id: CrmIdSchema, ownerId: CrmMemberIdSchema.nullable(), state: CrmLeadStateSchema,
   archived: z.boolean(), invalidReason: z.string().min(1).max(240).nullable(), conversionId: CrmIdSchema.nullable(),
   engagement: CrmLeadEngagementInputSchema.extend({ recordedBy: CrmMemberIdSchema, recordedAt: CrmTaskReminderTimeSchema }).nullable(),
+  contactPath: z.object({ pointId: CrmIdSchema, channel: CrmContactChannelSchema, pointRevision: CrmRevisionSchema,
+    verifiedAt: CrmTaskReminderTimeSchema }).strict().optional(),
   revision: CrmRevisionSchema, createdBy: CrmMemberIdSchema, updatedBy: CrmMemberIdSchema,
   createdAt: CrmTaskReminderTimeSchema, updatedAt: CrmTaskReminderTimeSchema
 }).strict();
@@ -25,7 +28,8 @@ export const CreateCrmLeadSchema = CrmLeadFieldsSchema.extend({ operationId: Crm
 export const UpdateCrmLeadSchema = CrmLeadFieldsSchema.extend({ operationId: CrmIdSchema, expectedRevision: CrmRevisionSchema }).strict();
 const command = z.object({ operationId: CrmIdSchema, expectedRevision: CrmRevisionSchema }).strict();
 const reason = z.string().trim().min(1).max(240);
-export const FollowCrmLeadSchema = command.extend({ engagement: CrmLeadEngagementInputSchema.optional() });
+export const FollowCrmLeadSchema = command.extend({ engagement: CrmLeadEngagementInputSchema.optional(),
+  contactPath: z.object({ pointId: CrmIdSchema, channel: CrmContactChannelSchema }).strict().optional() });
 export const InvalidateCrmLeadSchema = command.extend({ reason });
 export const RestoreCrmLeadSchema = command.extend({ reason, ownerId: CrmMemberIdSchema.nullable() });
 export const AssignCrmLeadSchema = command.extend({ reason, ownerId: CrmMemberIdSchema });
@@ -64,14 +68,15 @@ export const CrmLeadHistoryQuerySchema = z.object({ before: CrmRevisionSchema.op
 export const CrmLeadHistorySchema = z.object({ entries: z.array(CrmLeadVersionSchema).max(50), next: CrmRevisionSchema.optional() }).strict();
 export const CrmLeadOptionsSchema = z.object({ timeZone: z.string().min(1).max(80),
   sources: z.array(z.object({ id: CrmIdSchema, name: z.string().min(1).max(80) }).strict()).max(100),
-  readTenant: z.boolean(), assign: z.boolean(), assignTenant: z.boolean(), readPool: z.boolean(), claim: z.boolean(), returnPool: z.boolean()
+  readTenant: z.boolean(), assign: z.boolean(), assignTenant: z.boolean(), readPool: z.boolean(), claim: z.boolean(), returnPool: z.boolean(),
+  contactPointsAvailable: z.boolean().optional()
 }).strict();
 
 export const CRM_LEAD_PERMISSIONS = [
   { resource: "lead", action: "read", name: "读取获权线索及本人原收据" },
   { resource: "lead", action: "create", name: "创建本人负责的线索" },
   { resource: "lead", action: "update", name: "修改本人线索资料" },
-  { resource: "lead", action: "follow", name: "依据实际接洽开始跟进线索" },
+  { resource: "lead", action: "follow", name: "依据可用联系路径或实际接洽开始跟进线索" },
   { resource: "lead", action: "invalidate", name: "记录本人线索无效原因" },
   { resource: "lead", action: "restore", name: "恢复获权无效线索" },
   { resource: "lead", action: "assign", name: "分配可管理线索给有效 CRM 成员" },

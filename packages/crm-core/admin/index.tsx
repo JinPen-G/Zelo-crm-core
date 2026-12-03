@@ -24,6 +24,7 @@ import { crmCustomerHistoryPages } from "./customer-history";
 import { crmTaskReminderPages } from "./task-reminders";
 import { crmCustomerHandoffPages } from "./customer-handoff";
 import { crmLeadPages } from "./leads";
+import { crmLeadContactPointPages } from "./lead-contact-points";
 import { crmTimelinePages } from "./timeline";
 
 const manage = [{ resource: "settings", action: "manage" }];
@@ -262,6 +263,6 @@ export function createCrmAdmin(): CoreAdminContribution<ComponentType> {
     { id: "customer-opportunities", path: "/customers/:customerId/opportunities", title: { default: "客户商机", translations: { "en-US": "Customer opportunities" } },
       permissions: crmOpportunityPagePermissions, component: CrmOpportunitiesPage },
     crmContactPage(), ...crmContactPointPages(), ...crmTimelinePages(), ...crmManualActivityPages(), ...crmCustomerTaskPages(),
-    ...crmCustomerHistoryPages(), ...crmTaskReminderPages(), ...crmCustomerHandoffPages(), ...crmLeadPages()
+    ...crmCustomerHistoryPages(), ...crmTaskReminderPages(), ...crmCustomerHandoffPages(), ...crmLeadPages(), ...crmLeadContactPointPages()
   ] };
 }

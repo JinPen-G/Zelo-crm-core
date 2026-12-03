@@ -8,15 +8,15 @@ import { AssignCrmLeadSchema, ClaimCrmLeadSchema, CreateCrmLeadSchema, CrmLeadHi
   CrmLeadOptionsSchema, CrmLeadPoolQuerySchema, CrmLeadQuerySchema, CrmLeadReceiptSchema, CrmLeadSchema,
   FollowCrmLeadSchema, InvalidateCrmLeadSchema, RestoreCrmLeadSchema, ReturnCrmLeadToPoolSchema, UpdateCrmLeadSchema,
   type CrmLead, type CrmLeadReceipt, type CrmLeadVersion } from "./lead-contracts";
-import type { CrmLeadAccess, CrmLeadExecution, CrmLeadOperation, CrmLeadUnit } from "./lead-ports";
+import type { CrmLeadAccess, CrmLeadExecution, CrmLeadOperation, CrmLeadRequest, CrmLeadUnit } from "./lead-ports";
 
 export class CrmLeadService {
   constructor(private readonly execution: CrmLeadExecution, private readonly clock: () => Date = () => new Date(),
     private readonly id: () => string = randomUUID) {}
   private run<T>(principal: CorePrincipal, action: CrmLeadOperation, work: (unit: CrmLeadUnit, access: CrmLeadAccess) => Promise<T>,
-    purpose: "business" | "original_receipt" = "business") {
+    purpose: "business" | "original_receipt" = "business", contactPath?: CrmLeadRequest["contactPath"]) {
     if (principal.audience !== "operator") throw new CrmError("denied", "线索需要租户后台身份");
-    return this.execution.run({ principal, action, purpose }, (unit, access) => {
+    return this.execution.run({ principal, action, purpose, ...(contactPath ? { contactPath } : {}) }, (unit, access) => {
       if (access.tenantId !== principal.tenantId || access.userId !== principal.subjectId)
         throw new CrmError("denied", "线索操作与当前主体不一致");
       return work(unit, access);
@@ -25,7 +25,7 @@ export class CrmLeadService {
   options(principal: CorePrincipal) {
     return this.run(principal, "read", async (unit, access) => CrmLeadOptionsSchema.parse({ ...await unit.options(),
       readTenant: access.readTenant, assign: access.assign, assignTenant: access.assignTenant,
-      readPool: access.readPool, claim: access.claim, returnPool: access.returnPool }));
+      readPool: access.readPool, claim: access.claim, returnPool: access.returnPool, contactPointsAvailable: access.contactPointsAvailable ?? false }));
   }
   list(principal: CorePrincipal, input: unknown) {
     const query = CrmLeadQuerySchema.parse(input);
@@ -89,7 +89,8 @@ export class CrmLeadService {
   }
   private change<C extends { operationId: string; expectedRevision: number }>(principal: CorePrincipal, id: string,
     operation: CrmLeadOperation, action: CrmLeadReceipt["action"], command: C,
-    resolve: (unit: CrmLeadUnit, access: CrmLeadAccess, current: CrmLead, now: string) => Promise<{ lead: CrmLead; reason?: string }>) {
+    resolve: (unit: CrmLeadUnit, access: CrmLeadAccess, current: CrmLead, now: string) => Promise<{ lead: CrmLead; reason?: string }>,
+    contactPath?: CrmLeadRequest["contactPath"]) {
     CrmIdSchema.parse(id); const fingerprint = requestFingerprint([principal.tenantId, principal.subjectId, `lead.${action}`, id, command]);
     return this.run(principal, operation, async (unit, access) => {
       const previous = await this.previous(unit, principal, command.operationId, fingerprint); if (previous) return previous;
@@ -100,7 +101,7 @@ export class CrmLeadService {
       const now = this.clock().toISOString(), result = await resolve(unit, access, current, now);
       const lead = CrmLeadSchema.parse({ ...result.lead, revision: current.revision + 1, updatedBy: access.userId, updatedAt: now });
       await unit.update(lead, current); return this.save(unit, principal, lead, command.operationId, fingerprint, action, result.reason);
-    });
+    }, "business", contactPath);
   }
   update(principal: CorePrincipal, id: string, input: unknown) {
     const command = UpdateCrmLeadSchema.parse(input);
@@ -113,16 +114,22 @@ export class CrmLeadService {
   }
   follow(principal: CorePrincipal, id: string, input: unknown) {
     const command = FollowCrmLeadSchema.parse(input);
-    return this.change(principal, id, "follow", "following", command, async (_unit, _access, current, now) => {
+    if (command.engagement && command.contactPath) throw new CrmError("state_conflict", "请选择实际接洽或当前可用联系路径作为跟进依据");
+    return this.change(principal, id, "follow", "following", command, async (unit, _access, current, now) => {
       if (current.state !== "new" || !current.ownerId) throw new CrmError("state_conflict", "仅已分配的新建线索可开始跟进");
+      if (command.contactPath) {
+        const qualified = await unit.qualifyContactPath?.(id, command.contactPath.pointId, command.contactPath.channel);
+        if (!qualified) throw new CrmError("state_conflict", "所选联系方式当前没有可用销售跟进依据");
+        return { lead: { ...current, state: "following", contactPath: { ...command.contactPath, ...qualified, verifiedAt: now } } };
+      }
       let engagement = current.engagement;
       if (command.engagement) {
         if (this.instant(command.engagement.occurredAt) > now) throw new CrmError("state_conflict", "不能把未来接洽写成已发生事实");
         engagement = { ...command.engagement, recordedBy: principal.subjectId, recordedAt: now };
       }
       if (!engagement) throw new CrmError("state_conflict", "尚无可用联系路径，请先记录实际已发生的接洽依据");
-      return { lead: { ...current, state: "following", engagement } };
-    });
+      const lead: CrmLead = { ...current, state: "following", engagement }; delete lead.contactPath; return { lead };
+    }, command.contactPath);
   }
   invalidate(principal: CorePrincipal, id: string, input: unknown) {
     const command = InvalidateCrmLeadSchema.parse(input);

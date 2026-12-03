@@ -1,5 +1,4 @@
 /** 联系点与偏好事件存于独立 CRM 表，按当前关系读写并同事务审计。 */
-import { createHash } from "node:crypto";
 import type { CoreHostSqlClient, CoreHostSqlTransaction } from "@rental-os/core-host/mysql";
 import { CrmError, CrmMemberIdSchema } from "./contracts";
 import { MysqlCrmContactRepository } from "./contact-mysql";
@@ -8,19 +7,17 @@ import { CrmContactPointReceiptSchema, CrmContactPointSchema, type CrmContactPoi
 import { normalizeCrmContactPoint, sameContactPointRelation, type CrmContactPointExecution, type CrmContactPointRelation,
   type CrmContactPointRequest, type CrmContactPointStore, type CrmStoredContactPoint, type CrmStoredContactPointReceipt } from "./contact-point-service";
 import type { CrmCustomerAccess } from "./customer-ports";
+import { crmContactDestinationKey as destinationKey, readCrmContactDestinationHold } from "./contact-destination-mysql";
 
 type PointRow = { id: string; contactId: string | null; normalized: string; revision: bigint | number;
   active: boolean | number | bigint; value: unknown };
 const json = (value: unknown): unknown => typeof value === "string" ? JSON.parse(value) : value;
 const relationKey = ({ contactId }: CrmContactPointRelation) => contactId ? `contact:${contactId}` : "customer";
-// 邮箱同意仍绑定原值；拒绝以大小写折叠覆盖可能指向同一收件箱的地址。
-const destinationKey = (kind: CrmContactPoint["kind"], normalized: string) =>
-  createHash("sha256").update(JSON.stringify([kind, normalized.toLowerCase()])).digest("hex");
 
 class MysqlCrmContactPointStore<Tx extends CoreHostSqlTransaction> implements CrmContactPointStore {
   private readonly contacts: MysqlCrmContactRepository<Tx>;
   constructor(private readonly tx: Tx, private readonly tenantId: string,
-    private readonly audit: (value: CrmStoredContactPointReceipt) => Promise<void>) {
+    private readonly audit: (value: CrmStoredContactPointReceipt) => Promise<void>, private readonly includeLeadDenials = false) {
     this.contacts = new MysqlCrmContactRepository(tx, tenantId, async () => { throw new Error("contact_point_cannot_write_contact"); });
   }
 
@@ -57,14 +54,8 @@ class MysqlCrmContactPointStore<Tx extends CoreHostSqlTransaction> implements Cr
 
   async hasDestinationHold({ point, normalized }: CrmStoredContactPoint,
     channel: CrmContactPreference["channel"], purpose: CrmContactPreference["purpose"]) {
-    const rows = await this.tx.$queryRaw<Array<{ blocked: number }>>`
-      SELECT 1 AS blocked FROM crm_contact_points p
-      INNER JOIN crm_contact_preference_events e ON e.tenant_id=p.tenant_id AND e.point_id=p.id
-      WHERE p.tenant_id=${this.tenantId} AND p.destination_key=${destinationKey(point.kind, normalized)}
-        AND e.channel=${channel} AND e.purpose=${purpose} AND e.decision='denied'
-        AND (e.evidence_scope IN ('destination','unresolved')
-          OR (p.customer_id=${point.customerId} AND p.relation_key=${relationKey(point)})) LIMIT 1`;
-    return rows.length !== 0;
+    return readCrmContactDestinationHold(this.tx, { tenantId: this.tenantId, customerId: point.customerId, contactId: point.contactId,
+      kind: point.kind, normalized, channel, purpose, includeLeads: this.includeLeadDenials });
   }
 
   async insert({ point, normalized }: CrmStoredContactPoint) {
@@ -125,7 +116,7 @@ export function createMysqlCrmContactPointExecution<Tx extends CoreHostSqlTransa
 }): CrmContactPointExecution {
   return { run(request, work) { return database.$transaction(async tx => {
     const access = await authority.authorize(tx, request);
-    const store = new MysqlCrmContactPointStore(tx, access.tenantId, value => authority.audit(tx, access.tenantId, value));
+    const store = new MysqlCrmContactPointStore(tx, access.tenantId, value => authority.audit(tx, access.tenantId, value), Boolean(access.leadContactPoints));
     const result = await work(store, access);
     await access.revalidate();
     return result;
