@@ -7,7 +7,8 @@ import { clearSettingsReference, readSettingsReference, retainSettingsReference 
 import { ActionButton, Alert } from "@rental-os/platform-admin/ui";
 import { CRM_CORE_ID, CrmIdSchema, CrmLeadReceiptLookupSchema, CrmLeadReceiptSchema,
   CrmLeadContactPointReceiptLookupSchema, CrmLeadContactPointReceiptSchema,
-  type CrmLeadReceipt, type CrmLeadContactPointReceipt } from "@rental-os/crm-core/contracts";
+  CrmLeadConversionLookupSchema, CrmLeadConversionResultSchema,
+  type CrmLeadReceipt, type CrmLeadContactPointReceipt, type CrmLeadConversionResult } from "@rental-os/crm-core/contracts";
 import type { z } from "zod";
 
 type Reference = { operationId: string };
@@ -25,7 +26,7 @@ function rejected(error: unknown) {
 }
 type Receipt = { operationId: string; leadId: string; revision: number; action: string };
 function useLeadJournal<R extends Receipt>(input: { resource: string; scope: string; leadId?: string; defaultTarget?: string;
-  receipt: z.ZodType<R>; lookup: z.ZodType<{ status: "recorded"; receipt: R } | { status: "unavailable" }>;
+  receipt: z.ZodType<R>; lookup: z.ZodType<{ status: "recorded"; receipt: R } | { status: "unavailable" }, z.ZodTypeDef, unknown>;
   originalPath(operationId: string): string; target(receipt: R): string; recoveryAction?: R["action"] }) {
   const { request, queryKey } = useCoreRequest(), session = useAdminSession(), host = useCorePageHost(), client = useQueryClient();
   const inputSchema = input.receipt;
@@ -96,6 +97,13 @@ export function useLeadContactPointOperation(leadId: string) {
     receipt: CrmLeadContactPointReceiptSchema, lookup: CrmLeadContactPointReceiptLookupSchema,
     originalPath: id => `/leads/${encodeURIComponent(leadId)}/contact-points/operations/${encodeURIComponent(id)}`,
     target: receipt => receipt.pointId });
+}
+export function useLeadConversionOperation(leadId: string) {
+  return useLeadJournal<CrmLeadConversionResult>({ resource: "lead-conversion", scope: "record", leadId, defaultTarget: leadId,
+    receipt: CrmLeadConversionResultSchema, lookup: CrmLeadConversionLookupSchema.transform(value => value.status === "recorded"
+      ? { status: "recorded" as const, receipt: value.result } : value),
+    originalPath: id => `/leads/${encodeURIComponent(leadId)}/conversion/operations/${encodeURIComponent(id)}`,
+    target: receipt => receipt.leadId, recoveryAction: "converted" });
 }
 export function LeadOperationNotice({ operation }: { operation: { journal: { blocked: boolean; pending?: Reference | null };
   busy: boolean; failure: boolean; accessDenied: boolean; confirmed?: Receipt; reconcile(): Promise<unknown> } }) {

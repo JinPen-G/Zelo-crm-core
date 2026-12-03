@@ -220,12 +220,8 @@ export class CrmOpportunityService {
     return this.run(principal, customerId, "create", async unit => {
       const previous = await this.previous(unit, principal, customerId, command.operationId, "created", command);
       if (previous) return previous;
-      this.checkWrites(unit, command.expectedAmount, undefined);
-      checkDate(command.expectedCloseDate);
       const { pipeline, timeZone } = await unit.configuration();
-      if (pipeline.version !== command.expectedPipelineVersion) throw new CrmError("revision_conflict", "销售流程已发布新版本，请刷新后建档");
-      const fields = { expectedAmount: command.expectedAmount ?? null, expectedCloseDate: command.expectedCloseDate ?? null };
-      const { stage } = enteredStage(pipeline, pipeline.stages[0].id, fields);
+      const { fields, stage } = qualifyCrmOpportunityCreation(command, pipeline, unit.fields);
       const createdAt = this.clock(), now = createdAt.toISOString();
       const value = CrmOpportunityRecordSchema.parse({ ...fields, id: this.id(), customerId, ownerId: principal.subjectId,
         title: command.title, pipelineVersion: pipeline.version, stageId: stage.id, stageEnteredAt: now,
@@ -575,4 +571,17 @@ export class CrmOpportunityService {
       ...(task ? { auditTask: { id: task.id, revision: task.revision } } : {}) });
     return receipt;
   }
+}
+
+/** 转化预览与实际商机建档共用版本、字段权限、日期和首阶段规则。 */
+export function qualifyCrmOpportunityCreation(command: z.infer<typeof CreateCrmOpportunitySchema>, pipeline: CrmPipeline,
+  access: CrmOpportunityFieldAccess) {
+  if (command.expectedAmount !== undefined && !access.writeAmount)
+    throw new CrmError("denied", "当前账号没有相应商机字段的写入权限");
+  checkDate(command.expectedCloseDate);
+  if (pipeline.version !== command.expectedPipelineVersion)
+    throw new CrmError("revision_conflict", "销售流程已发布新版本，请刷新后建档");
+  const fields = { expectedAmount: command.expectedAmount ?? null, expectedCloseDate: command.expectedCloseDate ?? null };
+  const { stage } = enteredStage(pipeline, pipeline.stages[0].id, fields);
+  return { fields, stage };
 }

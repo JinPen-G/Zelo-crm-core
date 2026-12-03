@@ -13,7 +13,7 @@ export function createCrmLeadAuthority<Tx extends PlatformCoreTransaction>(input
   return { async authorize(tx: Tx, request: CrmLeadRequest): Promise<CrmLeadAccess & { revalidate(): Promise<void> }> {
     if (request.principal.audience !== "operator" || request.purpose === "original_receipt" && request.action !== "read")
       throw new CrmError("denied", "线索动作与原身份或收据用途不一致");
-    const actions = ["read", "create", "update", "follow", "invalidate", "restore", "assign", "return-pool", "pool-read", "claim"];
+    const actions = ["read", "create", "update", "follow", "invalidate", "restore", "assign", "return-pool", "pool-read", "claim", "convert"];
     if (!actions.includes(request.action) || !["business", "original_receipt"].includes(request.purpose))
       throw new CrmError("denied", "线索动作未登记");
     if (request.contactPoint && (!["read", "create", "update"].includes(request.contactPoint.action)
@@ -23,6 +23,9 @@ export function createCrmLeadAuthority<Tx extends PlatformCoreTransaction>(input
       throw new CrmError("denied", "线索联系方式用途不一致");
     if (request.contactPath && (request.action !== "follow" || request.purpose !== "business" || request.contactPoint))
       throw new CrmError("denied", "联系路径只用于当前线索跟进资格核定");
+    if (request.conversion && (!["read", "convert"].includes(request.action) || request.contactPoint || request.contactPath)
+      || request.action === "convert" && !request.conversion)
+      throw new CrmError("denied", "转化用途与当前线索动作不一致");
     const lease = await input.principals.lock(tx, request.principal, request.principal.tenantId);
     const explicit = (user: SystemUserRow, action: string) => user.permissions.includes(`crm:lead:${action}`);
     const effective = (user: SystemUserRow, action: string) => hasEffectivePermission(user.permissions, `crm:lead:${action}`);
@@ -63,7 +66,7 @@ export function createCrmLeadAuthority<Tx extends PlatformCoreTransaction>(input
       }
       const current = await input.access.binding(tx, { coreId: CRM_CORE_ID, tenantId: user.tenantId });
       if (!current || current.container || !isCoreVersionSupported(current.dataVersion,
-        { ...CRM_DATA_READABLE, minInclusive: request.contactPoint || request.contactPath ? "0.1.21" : "0.1.20" })
+        { ...CRM_DATA_READABLE, minInclusive: request.conversion ? "0.1.22" : request.contactPoint || request.contactPath ? "0.1.21" : "0.1.20" })
         || again && (!binding || binding.bindingId !== current.bindingId || binding.revision !== current.revision || binding.dataVersion !== current.dataVersion))
         throw new CrmError("denied", "当前 CRM 绑定尚未提供线索数据或已经变化");
       binding = current;

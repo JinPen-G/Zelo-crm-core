@@ -12,6 +12,7 @@ import { CrmLeadPoolEntrySchema, CrmLeadReceiptSchema, CrmLeadSchema, CrmLeadVer
 import { lockCrmServiceMember } from "./collaboration-services";
 import { createMysqlCrmLeadContactPointUnit } from "./lead-contact-point-mysql";
 import type { CrmLeadAccess, CrmLeadExecution, CrmLeadRequest, CrmLeadUnit } from "./lead-ports";
+import type { CrmLeadConversionParticipant } from "./lead-conversion-service";
 
 const json = (value: unknown) => typeof value === "string" ? JSON.parse(value) : value;
 type Row = { id: string; ownerId: string | null; state: string; archived: boolean | number | bigint;
@@ -35,6 +36,7 @@ export function createMysqlCrmLeadExecution<Tx extends PlatformCoreTransaction>(
   database: CoreHostSqlClient<Tx>; users: PlatformCoreUsers<Tx> & AutomationIdentityReader<Tx>;
   access: PlatformCoreAccess<Tx>; audit: PlatformCoreBusinessAudit<Tx>;
   authorize(tx: Tx, request: CrmLeadRequest): Promise<CrmLeadAccess & { revalidate(): Promise<void> }>;
+  conversion?(tx: Tx, request: CrmLeadRequest, access: CrmLeadAccess): CrmLeadConversionParticipant;
 }): CrmLeadExecution {
   return { run: (request, work) => input.database.$transaction(async tx => {
     const access = await input.authorize(tx, request), { tenantId, userId } = access;
@@ -54,6 +56,7 @@ export function createMysqlCrmLeadExecution<Tx extends PlatformCoreTransaction>(
       return requestFingerprint([id, user.isActive, user.mustChangePassword, user.dataScope, [...user.permissions].sort(), String(assignment.revision)]);
     };
     const unit: CrmLeadUnit = {
+      conversion: request.conversion ? input.conversion?.(tx, request, access) : undefined,
       contactPoints(leadId) {
         if (!request.contactPoint) throw new CrmError("denied", "当前线索事务不允许联系方式操作");
         return createMysqlCrmLeadContactPointUnit(tx, access, leadId, async () => {
@@ -183,6 +186,7 @@ export function createMysqlCrmLeadExecution<Tx extends PlatformCoreTransaction>(
     };
     const result = await work(unit, access);
     for (const [id, fingerprint] of members) if (await member(id) !== fingerprint) throw new CrmError("denied", "线索提交前接收资格已变化");
+    await unit.conversion?.revalidate();
     await access.revalidate(); return result;
-  }, { isolationLevel: "ReadCommitted" }) };
+  }, { isolationLevel: "ReadCommitted", ...(request.conversion ? { timeout: 30_000 } : {}) }) };
 }

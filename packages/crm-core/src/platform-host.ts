@@ -48,10 +48,13 @@ import { createMysqlCrmLeadExecution } from "./lead-mysql";
 import { createCrmLeadAuthority } from "./lead-platform";
 import { CrmLeadContactPointService } from "./lead-contact-point-service";
 import { createCrmLeadContactPointExecution } from "./lead-contact-point-mysql";
+import { CrmLeadConversionService } from "./lead-conversion-service";
+import { createMysqlCrmLeadConversionParticipant } from "./lead-conversion-mysql";
 
 export interface CrmPlatformHost<Tx extends PlatformCoreTransaction> {
   leads: CrmLeadService;
   leadContactPoints: CrmLeadContactPointService;
+  leadConversion: CrmLeadConversionService;
   opportunities: CrmOpportunityService;
   manualActivities: CrmManualActivityService;
   customerTasks: CrmCustomerTaskService;
@@ -195,9 +198,12 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
   const customerAuthority = createCrmCustomerAuthority({ principals, access, audit: input.audit });
   const leadAuthority = createCrmLeadAuthority({ principals, access });
   const leadExecution = createMysqlCrmLeadExecution({ database: input.database, users: input.users,
-    access, audit: input.audit, authorize: leadAuthority.authorize });
+    access, audit: input.audit, authorize: leadAuthority.authorize,
+    conversion: (tx, request, leadAccess) => createMysqlCrmLeadConversionParticipant(tx, request, {
+      access: leadAccess, customerAuthority, leadAuthority, audit: input.audit }) });
   const leads = new CrmLeadService(leadExecution);
   const leadContactPoints = new CrmLeadContactPointService(createCrmLeadContactPointExecution(leadExecution));
+  const leadConversion = new CrmLeadConversionService(leadExecution);
   const customerHandoff = new CrmCustomerHandoffService(createMysqlCrmCustomerHandoffExecution({
     database: input.database, users: input.users, access, audit: input.audit,
     authorize: (tx, request) => customerAuthority.authorize(tx, { ...request, action: "read", mutation: false, customerHandoff: true })
@@ -266,7 +272,7 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
       operationId: result.operationId, revision: result.revision, fingerprint, state: result.action
     })
   }));
-  return { service: new CrmSettingsService(execution), customers, leads, leadContactPoints, opportunities, manualActivities, customerTasks, customerHistory,
+  return { service: new CrmSettingsService(execution), customers, leads, leadContactPoints, leadConversion, opportunities, manualActivities, customerTasks, customerHistory,
     reminderGeneration, reminderInbox, customerAccess, customerHandoff, contacts, contactPoints, timeline, collaborationObjects: timelineAuthority.objects,
     async authorizeAttachment(tx, principal, scope, action) {
       if (scope.objectType === "activity") {

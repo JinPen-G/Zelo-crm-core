@@ -12,6 +12,7 @@ export * from "./customer-service";
 export * from "./contact-service";
 export * from "./contact-point-service";
 export * from "./lead-contact-point-service";
+export * from "./lead-conversion-service";
 export * from "./timeline-contracts";
 export * from "./timeline-service";
 export * from "./manual-activity-service";

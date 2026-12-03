@@ -53,7 +53,7 @@ export const CrmLeadPoolEntrySchema = z.object({ id: CrmIdSchema, name: CrmCusto
   revision: CrmRevisionSchema, createdAt: CrmTaskReminderTimeSchema }).strict();
 export type CrmLeadPoolEntry = z.infer<typeof CrmLeadPoolEntrySchema>;
 export const CrmLeadPoolPageSchema = z.object({ rows: z.array(CrmLeadPoolEntrySchema).max(100), total: z.number().int().safe().nonnegative() }).strict();
-export const CrmLeadActionSchema = z.enum(["created", "updated", "following", "invalidated", "restored", "assigned", "returned", "claimed"]);
+export const CrmLeadActionSchema = z.enum(["created", "updated", "following", "invalidated", "restored", "assigned", "returned", "claimed", "converted"]);
 export const CrmLeadReceiptSchema = z.object({ operationId: CrmIdSchema, leadId: CrmIdSchema,
   action: CrmLeadActionSchema, revision: CrmRevisionSchema }).strict();
 export type CrmLeadReceipt = z.infer<typeof CrmLeadReceiptSchema>;
@@ -77,6 +77,7 @@ export const CRM_LEAD_PERMISSIONS = [
   { resource: "lead", action: "create", name: "创建本人负责的线索" },
   { resource: "lead", action: "update", name: "修改本人线索资料" },
   { resource: "lead", action: "follow", name: "依据可用联系路径或实际接洽开始跟进线索" },
+  { resource: "lead", action: "convert", name: "按预览将本人线索原子转为获权客户及后继对象" },
   { resource: "lead", action: "invalidate", name: "记录本人线索无效原因" },
   { resource: "lead", action: "restore", name: "恢复获权无效线索" },
   { resource: "lead", action: "assign", name: "分配可管理线索给有效 CRM 成员" },

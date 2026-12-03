@@ -18,7 +18,7 @@ const permissions = (...actions: string[]) => actions.map(action => ({ resource:
 const page = (pageId: string, leadId?: string) => ({ coreId: CRM_CORE_ID, pageId, ...(leadId ? { params: { leadId } } : {}) });
 const states = { new: ["新建", "New"], following: ["跟进中", "Following"], invalid: ["无效", "Invalid"], converted: ["已转化", "Converted"] } as const;
 const actions = { created: ["建档", "Created"], updated: ["修改资料", "Updated"], following: ["开始跟进", "Following"],
-  invalidated: ["标记无效", "Invalidated"], restored: ["恢复", "Restored"], assigned: ["分配", "Assigned"], returned: ["退回公海", "Returned"], claimed: ["领取", "Claimed"] } as const;
+  invalidated: ["标记无效", "Invalidated"], restored: ["恢复", "Restored"], assigned: ["分配", "Assigned"], returned: ["退回公海", "Returned"], claimed: ["领取", "Claimed"], converted: ["转化", "Converted"] } as const;
 type Options = z.infer<typeof CrmLeadOptionsSchema>;
 const textFor = (locale: string) => (zh: string, en: string) => locale === "en-US" ? en : zh;
 function useText() { const { locale } = useLocale(); return textFor(locale); }
@@ -261,8 +261,10 @@ function LeadDetail() {
         {lead.engagement && <RecordFacts items={[{ key: "engagement", label: text("已发生接洽依据", "Engagement evidence"), value: lead.engagement.summary, wide: true }]} />}
         {lead.contactPath && <RecordFacts items={[{ key: "contact-path", label: text("跟进资格", "Follow-up qualification"),
           value: `${text("销售联系路径已核定于", "Sales contact path verified at")} ${lead.contactPath.verifiedAt}` }]} />}
+        {lead.state === "converted" && <Button onClick={() => navigate("lead-conversion", id)}>{text("查看转化映射", "View conversion mapping")}</Button>}
         {active && !mode && !operation.locked && <ListSection title={text("后续操作", "Next action")}>
           {own && ["new", "following"].includes(lead.state) && can("update") && <Button onClick={() => navigate("lead-edit", id)}>{text("修改资料", "Edit details")}</Button>}
+          {own && ["new", "following"].includes(lead.state) && can("convert") && <Button onClick={() => navigate("lead-conversion", id)}>{text("转化线索", "Convert lead")}</Button>}
           {own && lead.state === "new" && can("follow") && <Button onClick={() => setMode("follow")}>{text("开始跟进", "Start following")}</Button>}
           {own && lead.state !== "invalid" && can("invalidate") && <Button onClick={() => setMode("invalidate")}>{text("标记无效", "Invalidate")}</Button>}
           {manage && options.data?.assign && lead.state !== "invalid" && <Button onClick={() => setMode("assign")}>{text("分配线索", "Assign")}</Button>}
