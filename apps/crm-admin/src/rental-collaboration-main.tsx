@@ -1,12 +1,14 @@
 /** 显式双 Core 后台共用 Rental 原会话、经营空间与公共外壳；Core 页面仍按当前目录授权。 */
 import "@rental-os/platform-admin/styles";
-import { StrictMode, useMemo } from "react";
+import { StrictMode, useLayoutEffect, useMemo, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { useQuery } from "@tanstack/react-query";
+import { useLocation, useNavigate } from "react-router-dom";
 import { MotionGlobalConfig } from "motion/react";
 import { registerCoreAdminPages, type CoreRegisteredPage } from "@rental-os/core-contracts";
-import { createPlatformAdminApplication } from "@rental-os/platform-admin/application";
+import { createPlatformAdminApplication, type PlatformAdminApplicationOptions } from "@rental-os/platform-admin/application";
 import { useCoreSession, type CoreRouteComponent } from "@rental-os/platform-admin/core";
+import { useLocale } from "@rental-os/platform-admin/locale";
 import { ADMIN_BRAND_NAME, AdminBrandMark } from "@rental-os/platform-admin/shell";
 import { applyMotionPreference, isMotionReduced } from "@rental-os/platform-admin/motion";
 import { CollaborationPage } from "@rental-os/platform-admin/collaboration";
@@ -62,9 +64,32 @@ function useNavigationPresentation() {
 }
 const Shell = createRentalShell({ session, notifications, resolveHref: navigation.resolveNoticeHref,
   hasPageAccess: navigation.canAccessPage, workspaceHref: navigation.resolvePageHref("/workbench") });
+function useCoreWorkspaces(): ReturnType<NonNullable<PlatformAdminApplicationOptions["useCoreWorkspaces"]>> {
+  const auth = session.useAuthStore(), cores = useCoreSession(), { locale } = useLocale();
+  const location = useLocation(), navigate = useNavigate(), locationKey = useRef(location.key), mounted = useRef(true);
+  locationKey.current = location.key;
+  useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  if (!auth.sessionVerified || auth.user?.isSaasAdmin || !cores.canAccess("rental", [])) return {};
+  return { rental: {
+    label: locale === "en-US" ? "Operating workspace" : "经营空间",
+    value: auth.currentWorkspaceId ?? "",
+    options: auth.workspaces.map(entry => ({ id: entry.id, name: entry.name })),
+    onChange: async (id: string) => {
+      if (!mounted.current || locationKey.current !== location.key || !cores.canAccess("rental", []))
+        throw new DOMException("经营空间选择页面已变化", "AbortError");
+      await session.useAuthStore.getState().switchWorkspace(id);
+      const current = session.useAuthStore.getState();
+      if (!mounted.current || locationKey.current !== location.key || !current.sessionVerified
+        || current.user?.id !== auth.user?.id || current.tenant?.tenantId !== auth.tenant?.tenantId) return;
+      // Provider 可随空间重建；导航有效性由其外层的同一 Router 持有。
+      const href = navigation.resolvePageHref("/workbench");
+      if (href) navigate(href, { replace: true });
+    },
+  } };
+}
 const App = createPlatformAdminApplication({ brandName: ADMIN_BRAND_NAME, brand: <AdminBrandMark />, session, pages,
   coreRouteAliases: navigation.aliases, getCoreContainer: navigation.getCoreContainer,
-  getCorePageIcon: rentalCorePageIcon, useNavigationPresentation, Shell,
+  getCorePageIcon: rentalCorePageIcon, useNavigationPresentation, useCoreWorkspaces, Shell,
   loginDisplay: session.loginDisplay, management: rentalPublicManagement, publicPageContent: rentalPublicPageContent,
   messages: rentalAdminMessages, automationPage: AutomationPage, collaborationPage: CollaborationPage });
 applyMotionPreference();
