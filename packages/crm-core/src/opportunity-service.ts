@@ -12,7 +12,8 @@ import {
   CrmOpportunityListQuerySchema, CrmOpportunityTimelineQuerySchema, CrmOpportunityRecordSchema,
   type CrmOpportunityRecord, type CrmOpportunityAccessFields, type CrmOpportunityReceipt, type CrmOpportunityStageEvent,
   type CrmOpportunityCloseRecord, type CrmOpportunityStakeholder,
-  ChangeCrmOpportunityStakeholderSchema, CrmOpportunityStakeholdersSchema
+  ChangeCrmOpportunityStakeholderSchema, CrmOpportunityStakeholdersSchema,
+  CrmOpportunityBoardQuerySchema, CrmOpportunityBoardSchema
 } from "./opportunity-contracts";
 import type { CrmCustomer } from "./customer-contracts";
 import type { CrmContact } from "./contact-contracts";
@@ -45,7 +46,17 @@ export interface CrmOpportunityUnit {
   original(operationId: string): Promise<CrmStoredOpportunityReceipt | undefined>;
   saveOriginal(original: CrmStoredOpportunityReceipt): Promise<void>;
 }
+export interface CrmOpportunityBoardUnit {
+  fields: CrmOpportunityFieldAccess;
+  currentVersion(): Promise<number>;
+  pipeline(version: number): Promise<CrmPipeline | undefined>;
+  versions(before: number | undefined, limit: number): Promise<number[]>;
+  openRows(version: number, after: string | undefined, limit: number): Promise<Array<{
+    customerName: string; opportunity: CrmOpportunityRecord;
+  }>>;
+}
 export interface CrmOpportunityExecution {
+  board?<T>(request: CrmCustomerExecutionRequest, work: (unit: CrmOpportunityBoardUnit) => Promise<T>): Promise<T>;
   run<T>(request: CrmCustomerExecutionRequest, customerId: string, work: (unit: CrmOpportunityUnit) => Promise<T>): Promise<T>;
 }
 
@@ -104,6 +115,31 @@ function stakeholderView(stakeholder: CrmOpportunityStakeholder,
 export class CrmOpportunityService {
   constructor(private readonly execution: CrmOpportunityExecution, private readonly clock: () => Date = () => new Date(),
     private readonly id: () => string = randomUUID) {}
+
+  board(principal: CorePrincipal, input: unknown) {
+    const query = CrmOpportunityBoardQuerySchema.parse(input);
+    if (principal.audience !== "operator") throw new CrmError("denied", "销售看板只接受租户后台身份");
+    if (!this.execution.board) throw new CrmError("not_initialized", "当前宿主尚未装配销售看板");
+    return this.execution.board({ principal, action: "read", mutation: false, purpose: "business", opportunityLifecycle: "board" }, async unit => {
+      const currentVersion = await unit.currentVersion(), version = query.pipelineVersion ?? currentVersion;
+      const found = await unit.openRows(version, query.after, query.limit + 1);
+      // 旧版本须至少有一笔获权开放商机，翻到页末仍核对该版本可见。
+      if (version !== currentVersion && !found.length
+        && (!query.after || !(await unit.openRows(version, undefined, 1)).length))
+        throw new CrmError("not_found", "当前版本没有可查看的开放商机");
+      const pipeline = await unit.pipeline(version);
+      if (!pipeline) throw new CrmError("state_conflict", "商机使用的销售流程不可用");
+      const stages = new Set(pipeline.stages.map(stage => stage.id));
+      if (found.some(({ opportunity }) => opportunity.ownerId !== principal.subjectId || opportunity.pipelineVersion !== version
+        || opportunity.status !== "open" || !stages.has(opportunity.stageId)))
+        throw new CrmError("state_conflict", "开放商机引用的阶段不可用");
+      const rows = found.slice(0, query.limit).map(row => ({ ...row, opportunity: projected(row.opportunity, unit.fields) }));
+      const versions = await unit.versions(query.versionsBefore, 31), page = versions.slice(0, 30);
+      return CrmOpportunityBoardSchema.parse({ pipeline: projectedPipeline(pipeline, unit.fields), currentVersion,
+        versions: page, nextVersionPage: versions.length > 30 ? page.at(-1) : undefined,
+        next: found.length > query.limit ? rows.at(-1)?.opportunity.id : undefined, canRedirect: unit.fields.redirectStage, rows });
+    });
+  }
 
   options(principal: CorePrincipal, customerId: string) {
     return this.run(principal, customerId, "read", async unit => {

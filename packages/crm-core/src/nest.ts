@@ -48,6 +48,10 @@ export class CrmController {
     if (!this.opportunities) throw new ServiceUnavailableException("当前宿主未装配商机");
     return this.opportunities;
   }
+  @Post(CRM_HTTP.opportunityBoard.path) @HttpCode(200)
+  opportunityBoard(@Body() body: unknown) {
+    return this.invoke(who => this.opportunityRuntime().board(who, body));
+  }
   @Get(CRM_HTTP.opportunityOptions.path)
   opportunityOptions(@Param() params: unknown) {
     return this.invoke(who => this.opportunityRuntime().options(who, CRM_HTTP.opportunityOptions.params.parse(params).customerId));

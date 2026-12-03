@@ -2,9 +2,9 @@
 import { empty, join, sqltag as sql } from "@prisma/client/runtime/library";
 import type { CoreHostSqlClient } from "@rental-os/core-host/mysql";
 import type { PlatformCoreBusinessAudit, PlatformCoreTransaction } from "@rental-os/platform-core-host";
-import { CRM_CORE_ID, CrmError } from "./contracts";
+import { CRM_CORE_ID, CrmError, CrmRevisionSchema } from "./contracts";
 import type { CrmCustomerAccess, CrmCustomerExecutionRequest } from "./customer-ports";
-import type { CrmCustomer } from "./customer-contracts";
+import { CrmCustomerNameSchema, type CrmCustomer } from "./customer-contracts";
 import { CrmContactSchema } from "./contact-contracts";
 import { CrmContactPointSchema } from "./contact-point-contracts";
 import { MysqlCrmCustomerRepository } from "./customer-mysql";
@@ -16,6 +16,15 @@ import type { CrmOpportunityExecution, CrmOpportunityFieldAccess, CrmOpportunity
 
 type ValueRow = { id: string; revision: number | bigint; pipelineVersion: number | bigint; value: unknown };
 const json = (value: unknown) => typeof value === "string" ? JSON.parse(value) : value;
+function decodeOpportunity(row: ValueRow, ownerId: string, customerId: string) {
+  const value = CrmOpportunityRecordSchema.parse(json(row.value));
+  if (value.customerId !== customerId || value.ownerId !== ownerId)
+    throw new CrmError("denied", "商机与当前客户或负责人不符");
+  if ((value.status === "open") !== (value.currentCloseId === undefined)
+    || value.id !== row.id || value.revision !== Number(row.revision) || value.pipelineVersion !== Number(row.pipelineVersion))
+    throw new CrmError("state_conflict", "商机当前状态不一致");
+  return value;
+}
 const stakeholderKey = (contactId: string | null) => contactId === null ? "customer" : `contact:${contactId}`;
 
 class MysqlOpportunityUnit implements CrmOpportunityUnit {
@@ -45,11 +54,7 @@ class MysqlOpportunityUnit implements CrmOpportunityUnit {
       throw new CrmError("state_conflict", "商机状态与当前关闭结果不一致");
   }
   private decode(row: ValueRow) {
-    const value = CrmOpportunityRecordSchema.parse(json(row.value));
-    this.validate(value);
-    if (value.id !== row.id || value.revision !== Number(row.revision) || value.pipelineVersion !== Number(row.pipelineVersion))
-      throw new CrmError("state_conflict", "商机当前状态不一致");
-    return value;
+    return decodeOpportunity(row, this.ownerId, this.customerId);
   }
   async read(id: string) {
     const rows = await this.tx.$queryRaw<ValueRow[]>`
@@ -200,10 +205,48 @@ export function createMysqlCrmOpportunityExecution<Tx extends PlatformCoreTransa
   database: CoreHostSqlClient<Tx>; audit: PlatformCoreBusinessAudit<Tx>;
   authorize(tx: Tx, request: CrmCustomerExecutionRequest): Promise<CrmCustomerAccess & { revalidate(): Promise<void> }>;
 }): CrmOpportunityExecution {
-  return { run: (request, customerId, work) => input.database.$transaction(async tx => {
+  const authorize = async (tx: Tx, request: CrmCustomerExecutionRequest) => {
     const lease = await input.authorize(tx, request);
     if (lease.tenantId !== request.principal.tenantId || lease.userId !== request.principal.subjectId || !lease.opportunityFields)
       throw new CrmError("denied", "商机事务主体或字段范围不一致");
+    return { lease, fields: lease.opportunityFields };
+  };
+  return { board: (request, work) => input.database.$transaction(async tx => {
+    const { lease, fields } = await authorize(tx, request);
+    const store = createMysqlCrmRepository(tx, lease.tenantId, async () => { throw Error("Board cannot write settings"); });
+    const ownOpen = sql`FROM crm_opportunities o INNER JOIN crm_customers c
+      ON c.tenant_id=o.tenant_id AND c.id=o.customer_id AND c.owner_id=o.owner_id
+      WHERE o.tenant_id=${lease.tenantId} AND o.owner_id=${lease.userId} AND c.archived=FALSE
+      AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(o.value,'$.status')),'open')='open'`;
+    const result = await work({
+      fields, pipeline: version => store.pipeline(version),
+      currentVersion: async () => {
+        const settings = await store.settings();
+        if (!settings) throw new CrmError("not_initialized", "CRM 尚未完成首次设置");
+        return settings.pipelineVersion;
+      },
+      versions: async (before, limit) => {
+        const rows = await tx.$queryRaw<Array<{ version: number | bigint }>>(sql`SELECT DISTINCT o.pipeline_version AS version
+          ${ownOpen} ${before === undefined ? empty : sql`AND o.pipeline_version<${before}`}
+          ORDER BY o.pipeline_version DESC LIMIT ${limit}`);
+        return rows.map(row => CrmRevisionSchema.parse(Number(row.version)));
+      },
+      openRows: async (version, after, limit) => {
+        const rows = await tx.$queryRaw<Array<ValueRow & { customerId: string; customerName: string }>>(sql`
+          SELECT o.id,o.revision,o.pipeline_version AS pipelineVersion,o.value,o.customer_id AS customerId,c.name AS customerName
+          ${ownOpen} AND o.pipeline_version=${version} ${after === undefined ? empty : sql`AND o.id>${after}`} ORDER BY o.id LIMIT ${limit} FOR SHARE`);
+        return rows.map(row => {
+          const opportunity = decodeOpportunity(row, lease.userId, row.customerId);
+          if (opportunity.status !== "open") throw new CrmError("state_conflict", "看板商机状态不一致");
+          return { customerName: CrmCustomerNameSchema.parse(row.customerName), opportunity };
+        });
+      }
+    });
+    await lease.revalidate();
+    return result;
+  }, { isolationLevel: "ReadCommitted" }),
+  run: (request, customerId, work) => input.database.$transaction(async tx => {
+    const { lease, fields } = await authorize(tx, request);
     // 与发布事务使用同一配置行锁，提交期间当前流程版本不能变化。
     if (request.opportunityLifecycle === "migrate") {
       await createMysqlCrmRepository(tx, lease.tenantId, async () => { throw Error("Opportunity cannot write settings"); }).lockSettings();
@@ -213,7 +256,7 @@ export function createMysqlCrmOpportunityExecution<Tx extends PlatformCoreTransa
     if (!customer || customer.id !== customerId || customer.ownerId !== lease.userId)
       throw new CrmError("not_found", "客户不在当前可操作的商机范围");
     if (customer.archived && (request.mutation || request.opportunityLifecycle === "migration-preview")) throw new CrmError("state_conflict", "已归档客户不能修改商机");
-    const unit = new MysqlOpportunityUnit(tx, lease.tenantId, customer, lease.userId, lease.opportunityFields,
+    const unit = new MysqlOpportunityUnit(tx, lease.tenantId, customer, lease.userId, fields,
       ({ actorId, receipt, fingerprint }) => input.audit.recordCoreBusinessReceipt(tx, {
         tenantId: lease.tenantId, userId: actorId, coreId: CRM_CORE_ID, targetType: "crm-opportunity", targetId: receipt.opportunityId,
         operationId: receipt.operationId, revision: receipt.revision, fingerprint, state: receipt.action

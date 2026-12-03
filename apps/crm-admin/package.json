@@ -1,6 +1,6 @@
 {
   "name": "@rental-os/crm-admin",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -16,10 +16,11 @@
     "lint": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@dnd-kit/core": "6.3.1",
     "@rental-os/platform-admin": "0.1.0",
     "@rental-os/platform-contracts": "0.1.0",
     "@rental-os/core-contracts": "0.1.0",
-    "@rental-os/crm-core": "0.1.12",
+    "@rental-os/crm-core": "0.1.13",
     "@tanstack/react-query": "5.101.4",
     "lucide-react": "^1.49.0",
     "motion": "14.6.0",

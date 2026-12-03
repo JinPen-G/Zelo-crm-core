@@ -142,6 +142,15 @@ export const CrmOpportunityTimelineQuerySchema = z.object({
 const pipelineView = z.object({ version: CrmRevisionSchema, name: z.string().min(1).max(80),
   stages: z.array(CrmStageSchema.extend({ probability: percentage.optional() })).min(1).max(30)
 }).strict();
+export const CrmOpportunityBoardQuerySchema = z.object({
+  pipelineVersion: CrmRevisionSchema.optional(), after: CrmIdSchema.optional(), versionsBefore: CrmRevisionSchema.optional(),
+  limit: z.number().int().min(1).max(50).default(30)
+}).strict();
+export const CrmOpportunityBoardSchema = z.object({
+  pipeline: pipelineView, currentVersion: CrmRevisionSchema, versions: z.array(CrmRevisionSchema).max(30),
+  nextVersionPage: CrmRevisionSchema.optional(), next: CrmIdSchema.optional(), canRedirect: z.boolean(),
+  rows: z.array(z.object({ customerName: CrmCustomerNameSchema, opportunity: CrmOpportunitySchema }).strict()).max(50)
+}).strict();
 export const CrmOpportunityDetailSchema = z.object({
   opportunity: CrmOpportunitySchema, pipeline: pipelineView, currentPipeline: pipelineView, fields: CrmOpportunityAccessFieldsSchema,
   today: CrmOpportunityDateSchema

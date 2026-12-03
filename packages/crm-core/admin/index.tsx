@@ -16,6 +16,7 @@ import { crmContactPage } from "./contacts";
 import { crmContactPointPages } from "./contact-points";
 import { CrmCustomerAccessPage, customerAccessPermissions } from "./customer-access";
 import { CrmPipelineSettingsPage } from "./pipeline-settings";
+import { CrmOpportunityBoardPage } from "./opportunity-board";
 import { CrmOpportunitiesPage, crmOpportunityPagePermissions } from "./opportunities";
 import { crmTimelinePages } from "./timeline";
 
@@ -245,6 +246,13 @@ export function createCrmAdmin(): CoreAdminContribution<ComponentType> {
     ...crmCustomerPages(),
     { id: "customer-access", path: "/customers/:customerId/access", title: { default: "客户共享", translations: { "en-US": "Customer sharing" } },
       permissions: customerAccessPermissions, component: CrmCustomerAccessPage },
+    { id: "opportunity-board", path: "/opportunities", title: { default: "商机", translations: { "en-US": "Opportunities" } },
+      menu: { order: 30 }, permissions: crmOpportunityPagePermissions, component: CrmOpportunityBoardPage },
+    { id: "customer-opportunity", path: "/customers/:customerId/opportunities/:opportunityId", title: { default: "商机详情", translations: { "en-US": "Opportunity details" } },
+      permissions: crmOpportunityPagePermissions, component: CrmOpportunitiesPage },
+    { id: "customer-opportunity-move", path: "/customers/:customerId/opportunities/:opportunityId/move/:stageId/:revision",
+      title: { default: "调整商机阶段", translations: { "en-US": "Move opportunity" } },
+      permissions: [...crmOpportunityPagePermissions, { resource: "opportunity", action: "update" }], component: CrmOpportunitiesPage },
     { id: "customer-opportunities", path: "/customers/:customerId/opportunities", title: { default: "客户商机", translations: { "en-US": "Customer opportunities" } },
       permissions: crmOpportunityPagePermissions, component: CrmOpportunitiesPage },
     crmContactPage(), ...crmContactPointPages(), ...crmTimelinePages()

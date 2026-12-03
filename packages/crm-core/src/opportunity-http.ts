@@ -6,7 +6,7 @@ import {
   CrmOpportunityReceiptSchema, CrmOpportunityTimelineQuerySchema, CrmOpportunityTimelineSchema,
   CloseCrmOpportunitySchema, ReopenCrmOpportunitySchema, CrmOpportunityCloseHistorySchema,
   CrmOpportunityMigrationPreviewSchema, PreviewCrmOpportunityMigrationSchema, MigrateCrmOpportunitySchema,
-  CrmOpportunityStakeholdersSchema, ChangeCrmOpportunityStakeholderSchema
+  CrmOpportunityStakeholdersSchema, ChangeCrmOpportunityStakeholderSchema, CrmOpportunityBoardQuerySchema, CrmOpportunityBoardSchema
 } from "./opportunity-contracts";
 
 const customer = z.object({ customerId: CrmIdSchema }).strict();
@@ -16,6 +16,8 @@ const route = { resource: "opportunity", purpose: "business", startsNewBusiness:
 const read = { ...route, permission: "read" } as const;
 const write = { ...route, permission: "update", method: "POST" } as const;
 export const CRM_OPPORTUNITY_HTTP = {
+  opportunityBoard: { ...read, method: "POST", path: "opportunity-board/query",
+    body: CrmOpportunityBoardQuerySchema, response: CrmOpportunityBoardSchema, summary: "按流程版本读取本人开放商机看板" },
   opportunityOptions: { ...read, method: "GET", path: `${base}/options`, params: customer,
     summary: "读取新建商机采用的当前流程", response: CrmOpportunityCreateOptionsSchema },
   opportunityList: { ...read, method: "POST", path: `${base}/query`, params: customer,

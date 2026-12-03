@@ -17,6 +17,7 @@ const opportunityOperations: Record<NonNullable<CrmCustomerExecutionRequest["opp
   history: { action: "read", permission: "read", dataVersion: "0.1.10" },
   "migration-preview": { action: "read", permission: "migrate", dataVersion: "0.1.11", explicit: true },
   migrate: { action: "update", permission: "migrate", dataVersion: "0.1.11", explicit: true },
+  board: { action: "read", permission: "read", dataVersion: "0.1.13" },
   stakeholders: { action: "read", permission: "read", dataVersion: "0.1.12", readRelationships: true },
   "stakeholder-edit": { action: "update", permission: "stakeholder-edit", dataVersion: "0.1.12", explicit: true, readRelationships: true }
 };

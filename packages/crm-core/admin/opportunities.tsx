@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, CorePage, Input, QueryState, Select, UnsavedChangesGuard, useCorePageHost, useCoreRequest } from "@rental-os/platform-admin/core";
 import { useAdminSession } from "@rental-os/platform-admin/runtime";
 import { clearSettingsReference, readSettingsReference, retainSettingsReference } from "@rental-os/platform-admin/forms";
-import { CRM_CORE_ID, CrmCurrencySchema, CrmIdSchema } from "@rental-os/crm-core/contracts";
+import { CRM_CORE_ID, CrmCurrencySchema, CrmIdSchema, CrmRevisionSchema } from "@rental-os/crm-core/contracts";
 import { CreateCrmOpportunitySchema, CrmOpportunityCreateOptionsSchema, CrmOpportunityDetailSchema, CrmOpportunityListSchema,
   CrmOpportunityReceiptLookupSchema, CrmOpportunityReceiptSchema, CrmOpportunityTimelineSchema, CrmOpportunityCloseHistorySchema,
   MoveCrmOpportunitySchema, UpdateCrmOpportunitySchema, CrmOpportunityMigrationPreviewSchema } from "@rental-os/crm-core/opportunity-contracts";
@@ -16,6 +16,7 @@ import { CrmOpportunityResolution, type CrmResolutionDraft } from "./opportunity
 export const crmOpportunityPagePermissions = [{ resource: "customer", action: "read" }, { resource: "opportunity", action: "read" }];
 const storage = () => { try { return window.localStorage; } catch { return undefined; } };
 type Reference = { operationId: string };
+type MoveIntent = { opportunityId: string; stageId: string; revision: number };
 type Detail = z.infer<typeof CrmOpportunityDetailSchema>;
 type Options = z.infer<typeof CrmOpportunityCreateOptionsSchema>;
 type Currency = z.infer<typeof CrmCurrencySchema>;
@@ -39,18 +40,26 @@ function rejected(error: unknown) {
 export function CrmOpportunitiesPage() {
   const host = useCorePageHost(), session = useAdminSession();
   const customerId = CrmIdSchema.safeParse(host.params?.customerId);
-  if (!customerId.success || !session.tenant?.tenantId || !session.user?.id) return <CorePage><p>当前客户不可用。</p></CorePage>;
-  return <Opportunities key={JSON.stringify([host.lifetimeKey, session.tenant.tenantId, session.user.id, customerId.data])}
-    customerId={customerId.data} tenantId={session.tenant.tenantId} userId={session.user.id} />;
+  const record = CrmIdSchema.optional().safeParse(host.params?.opportunityId);
+  const stage = CrmIdSchema.optional().safeParse(host.params?.stageId);
+  const revision = CrmRevisionSchema.optional().safeParse(host.params?.revision === undefined ? undefined : Number(host.params.revision));
+  if (!customerId.success || !record.success || !stage.success || !revision.success || !session.tenant?.tenantId || !session.user?.id)
+    return <CorePage><p>该客户或商机不可用。</p></CorePage>;
+  const moveIntent = record.data && stage.data && revision.data ? { opportunityId: record.data, stageId: stage.data, revision: revision.data } : undefined;
+  return <Opportunities key={JSON.stringify([host.lifetimeKey, session.tenant.tenantId, session.user.id, customerId.data, record.data, moveIntent])}
+    customerId={customerId.data} tenantId={session.tenant.tenantId} userId={session.user.id} initialOpportunity={record.data} initialMove={moveIntent} />;
 }
 
-function Opportunities({ customerId, tenantId, userId }: { customerId: string; tenantId: string; userId: string }) {
+function Opportunities({ customerId, tenantId, userId, initialOpportunity, initialMove }: {
+  customerId: string; tenantId: string; userId: string; initialOpportunity?: string; initialMove?: MoveIntent;
+}) {
   const host = useCorePageHost(), { request, queryKey } = useCoreRequest(), client = useQueryClient();
   const base = `/customers/${encodeURIComponent(customerId)}/opportunities`;
   const journalKey = JSON.stringify(["core-operation", tenantId, userId, CRM_CORE_ID, "opportunity", customerId]);
   const refreshJournal = () => readSettingsReference(storage(), journalKey, parseReference);
   const [journal, setJournal] = useState(refreshJournal), [busy, setBusy] = useState(false), [error, setError] = useState<string>();
-  const [after, setAfter] = useState<string>(), [selected, setSelected] = useState<string>();
+  const [after, setAfter] = useState<string>(), [selected, setSelected] = useState(initialOpportunity);
+  const [boardMove, setBoardMove] = useState(initialMove);
   const [before, setBefore] = useState<number>(), [draft, setDraft] = useState<Draft>();
   const [move, setMove] = useState<{ detail: Detail; stageId?: string; reason: string }>();
   const [resolution, setResolution] = useState<CrmResolutionDraft>(), [closeBefore, setCloseBefore] = useState<number>();
@@ -147,8 +156,28 @@ function Opportunities({ customerId, tenantId, userId }: { customerId: string; t
     currency: value.opportunity.expectedAmount?.currency ?? options.data?.defaultCurrency,
     probabilityMode: "keep", probability: "", probabilityReason: "" });
   const selectedDetail = detail.data, createOptions = options.data;
+  const canUpdate = can("update");
+  useEffect(() => {
+    if (!boardMove || detail.isFetching || detail.isError || !selectedDetail || disabled) return;
+    setBoardMove(undefined);
+    const record = selectedDetail.opportunity;
+    if (!canUpdate || record.id !== boardMove.opportunityId || record.revision !== boardMove.revision || record.status !== "open") {
+      setError("商机或权限已变化，请从看板刷新后重试。");
+      return;
+    }
+    const stages = selectedDetail.pipeline.stages;
+    const target = stages.findIndex(stage => stage.id === boardMove.stageId), from = stages.findIndex(stage => stage.id === record.stageId);
+    if (target < 0 || from < 0 || target === from || (!selectedDetail.fields.redirectStage && target !== from + 1)) {
+      setError("当前无法进入看板选中的阶段。");
+      return;
+    }
+    setMove({ detail: selectedDetail, stageId: boardMove.stageId, reason: "" });
+  }, [boardMove, canUpdate, detail.isError, detail.isFetching, disabled, selectedDetail]);
   const displayed = selectedDetail?.opportunity, fields = draft && (draft.kind === "create" ? draft.options.fields : draft.detail.fields);
-  return <CorePage actions={[{ id: "back", kind: "navigate", label: "客户资料", to: { coreId: CRM_CORE_ID, pageId: "customer-detail", params: { customerId } } }]}>
+  return <CorePage actions={[
+    { id: "back", kind: "navigate", label: "客户资料", to: { coreId: CRM_CORE_ID, pageId: "customer-detail", params: { customerId } } },
+    { id: "board", kind: "navigate", label: "销售看板", to: { coreId: CRM_CORE_ID, pageId: "opportunity-board" } }
+  ]}>
     <UnsavedChangesGuard dirty={editing || Boolean(journal.pending)} busy={busy} />
     {journal.blocked && <Alert type="error" title="无法保留商机操作记录" />}
     {journal.pending && <Alert type="warning" title="商机结果待核对" description={<Button disabled={busy} onClick={() => void reconcile()}>核对原操作</Button>} />}
