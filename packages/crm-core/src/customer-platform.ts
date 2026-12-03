@@ -32,7 +32,7 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
 }) {
   return {
     async authorize(transaction: Tx, request: CrmCustomerExecutionRequest,
-      resource: "customer" | "contact" | "contact-point" | "attachment" | "access" | "opportunity" = "customer", additionalPermissions: readonly string[] = []):
+      resource: "customer" | "contact" | "contact-point" | "attachment" | "access" | "opportunity" | "activity" = "customer", additionalPermissions: readonly string[] = []):
     Promise<CrmCustomerAccess & { revalidate(): Promise<void> }> {
       if (!["read", "create", "update"].includes(request.action) || request.mutation !== (request.action !== "read")
         || !["business", "original_receipt"].includes(request.purpose) || request.purpose === "original_receipt" && request.action !== "read")
@@ -87,6 +87,7 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
           || resource === "contact-point" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.5" })
           || resource === "attachment" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.6" })
           || resource === "access" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.7" })
+          || resource === "activity" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.16" })
           || resource === "opportunity" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.9" })
           || operation && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: request.opportunityTaskPlan ? "0.1.15" : operation.dataVersion })
           || again && (!original || original.bindingId !== binding.bindingId || original.revision !== binding.revision || original.dataVersion !== binding.dataVersion))

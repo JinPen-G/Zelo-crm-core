@@ -15,7 +15,7 @@ import { createCrmServer } from "./server";
 import { CrmSettingsService } from "./service";
 import { CrmCustomerService } from "./customer-service";
 import { CrmOpportunityService } from "./opportunity-service";
-import { createMysqlCrmOpportunityExecution, lockCrmOpportunityAttachmentParent } from "./opportunity-mysql";
+import { createMysqlCrmOpportunityExecution, lockCrmOpportunityParent } from "./opportunity-mysql";
 import { createCrmCustomerAccessService, type CrmCustomerAccessService } from "./customer-access-service";
 import { CrmContactService } from "./contact-service";
 import { CrmContactPointService } from "./contact-point-service";
@@ -31,10 +31,13 @@ import { createMysqlCrmTimelineExecution } from "./timeline-mysql";
 import { CrmTimelineService } from "./timeline-service";
 import type { AutomationIdentityReader } from "@rental-os/platform-server/automation";
 import type { CoreServerContribution } from "@rental-os/core-contracts";
+import { CrmManualActivityService } from "./manual-activity-service";
+import { createMysqlCrmManualActivityExecution } from "./manual-activity-mysql";
 import type { CollaborationObjectParticipant } from "@rental-os/core-contracts/collaboration";
 
 export interface CrmPlatformHost<Tx extends PlatformCoreTransaction> {
   opportunities: CrmOpportunityService;
+  manualActivities: CrmManualActivityService;
   customerAccess: CrmCustomerAccessService;
   service: CrmSettingsService; customers: CrmCustomerService; contacts: CrmContactService; contactPoints: CrmContactPointService; timeline: CrmTimelineService<Tx>;
   collaborationObjects: CollaborationObjectParticipant<Tx>; principals: PlatformPrincipalAuthority<Tx>; server: CoreServerContribution;
@@ -142,6 +145,10 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
     return configuration;
   }, { isolationLevel: "ReadCommitted" });
   const customerAuthority = createCrmCustomerAuthority({ principals, access, audit: input.audit });
+  const manualActivities = new CrmManualActivityService(createMysqlCrmManualActivityExecution({ database: input.database, audit: input.audit,
+    authorize: (tx, request) => customerAuthority.authorize(tx, {
+      principal: request.principal, action: request.action, purpose: request.purpose, mutation: request.action !== "read"
+    }, "activity", request.scope.objectType === "opportunity" ? ["crm:opportunity:read"] : []) }));
   const customers = new CrmCustomerService(createMysqlCrmCustomerExecution(input.database, customerAuthority));
   const opportunities = new CrmOpportunityService(createMysqlCrmOpportunityExecution({
     database: input.database, audit: input.audit, attachmentAssets: input.attachmentAssets,
@@ -172,12 +179,12 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
       operationId: result.operationId, revision: result.revision, fingerprint, state: result.action
     })
   }));
-  return { service: new CrmSettingsService(execution), customers, opportunities, customerAccess, contacts, contactPoints, timeline, collaborationObjects: timelineAuthority.objects,
+  return { service: new CrmSettingsService(execution), customers, opportunities, manualActivities, customerAccess, contacts, contactPoints, timeline, collaborationObjects: timelineAuthority.objects,
     async authorizeAttachment(tx, principal, scope, action) {
       if (scope.objectType === "opportunity") {
         const lease = await customerAuthority.authorize(tx, { principal, action: "read", purpose: "business", mutation: false,
           opportunityLifecycle: "attachment-opportunity" }, "opportunity", ["crm:attachment:read", `crm:attachment:${action}`]);
-        await lockCrmOpportunityAttachmentParent(tx, lease.tenantId, lease.userId, scope.objectId, action === "upload" || action === "detach");
+        await lockCrmOpportunityParent(tx, lease.tenantId, lease.userId, scope.objectId, action === "upload" || action === "detach");
         return lease;
       }
       if (scope.objectType !== "customer") throw new CrmError("denied", "该业务对象尚未接入附件");

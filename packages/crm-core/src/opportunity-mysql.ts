@@ -204,7 +204,7 @@ class MysqlOpportunityUnit implements CrmOpportunityUnit {
   }
 }
 
-export async function lockCrmOpportunityAttachmentParent<Tx extends PlatformCoreTransaction>(
+export async function lockCrmOpportunityParent<Tx extends PlatformCoreTransaction>(
   tx: Tx, tenantId: string, ownerId: string, opportunityId: string, mutation: boolean
 ) {
   const parents = await tx.$queryRaw<Array<{ customerId: string }>>`SELECT customer_id AS customerId
@@ -220,6 +220,7 @@ export async function lockCrmOpportunityAttachmentParent<Tx extends PlatformCore
     WHERE tenant_id=${tenantId} AND customer_id=${customerId} AND owner_id=${ownerId} AND id=${opportunityId} FOR UPDATE`;
   if (!rows[0] || decodeOpportunity(rows[0], ownerId, customerId).id !== opportunityId)
     throw new CrmError("not_found", "商机不可访问");
+  return customer;
 }
 
 export function createMysqlCrmOpportunityExecution<Tx extends PlatformCoreTransaction>(input: {

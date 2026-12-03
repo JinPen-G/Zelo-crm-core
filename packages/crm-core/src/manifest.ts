@@ -7,6 +7,7 @@ import { CRM_OPPORTUNITY_PERMISSIONS } from "./opportunity-contracts";
 import { CRM_CONTACT_PERMISSIONS } from "./contact-contracts";
 import { CRM_CONTACT_POINT_PERMISSIONS } from "./contact-point-contracts";
 import { CRM_ATTACHMENT_PERMISSIONS } from "./attachment-contracts";
+import { CRM_MANUAL_ACTIVITY_PERMISSIONS } from "./manual-activity-contracts";
 import { CRM_TIMELINE_PERMISSIONS } from "./timeline-contracts";
 export const CRM_MIGRATIONS = [
   { id: "crm.initial", file: "migrations/001-crm.sql", sha256: "907309f837281f087c72f25675ddd129054b66f85edf69b2fd69cf07646f7a28" },
@@ -24,7 +25,8 @@ export const CRM_MIGRATIONS = [
   { id: "crm.v13-opportunity-stakeholders", file: "migrations/013-opportunity-stakeholders.sql", sha256: "7abe589b96dc54d399bd672ca4c5ae7636d2565a9ccad526c731bfc18164bd1c" },
   { id: "crm.v14-opportunity-board-index", file: "migrations/014-opportunity-board-index.sql", sha256: "5bbab5c87bf2f0ed6d9bf2cac5c40807c7be1e7ad8e7e25a459bce59e733e2bf" },
   { id: "crm.v15-opportunity-close-files", file: "migrations/015-opportunity-close-files.sql", sha256: "127490e91d6ae08914fde2e9062eebfba7d285505f93c2a613d4b0a925839ae1" },
-  { id: "crm.v16-opportunity-tasks", file: "migrations/016-opportunity-tasks.sql", sha256: "7171be31bdf22e8e2600bf7930ed41523583fb59f1746881e83d6183fdbe84af" }
+  { id: "crm.v16-opportunity-tasks", file: "migrations/016-opportunity-tasks.sql", sha256: "7171be31bdf22e8e2600bf7930ed41523583fb59f1746881e83d6183fdbe84af" },
+  { id: "crm.v17-manual-activities", file: "migrations/017-manual-activities.sql", sha256: "adc1ddfc0c2707069c5dfa3ca6029910d5cd1de0189d9322f9a29cf24bd4f7c2" }
 ];
 const modules = ["contracts", "contract-values", "ports", "service", "server", "manifest", "http", "nest", "openapi", "mysql", "platform-host", "package", "metadata",
   "customer-contracts", "customer-ports", "customer-service", "customer-http", "customer-platform", "customer-mysql",
@@ -33,7 +35,7 @@ const modules = ["contracts", "contract-values", "ports", "service", "server", "
   "contact-contracts", "contact-service", "contact-http", "contact-mysql",
   "contact-point-contracts", "contact-point-service", "contact-point-http", "contact-point-mysql",
   "attachment-contracts", "attachment-http", "attachment-runtime",
-  "timeline-contracts", "timeline-service", "timeline-mysql", "timeline-platform", "timeline-http", "data-plan", "collaboration", "collaboration-services"];
+  "timeline-contracts", "timeline-service", "timeline-mysql", "timeline-platform", "timeline-http", "manual-activity-contracts", "manual-activity-service", "manual-activity-mysql", "manual-activity-http", "data-plan", "collaboration", "collaboration-services"];
 export function createCrmManifest(source: CoreManifest["source"]): CoreManifest {
   return CoreManifestSchema.parse({
     manifestVersion: 1, id: CRM_CORE_ID, name: "销售 CRM", description: "独立销售 CRM Core：客户、企业联系人与原服务跟进",
@@ -44,12 +46,12 @@ export function createCrmManifest(source: CoreManifest["source"]): CoreManifest 
     entries: { server: "dist/index.js", admin: "admin/index.tsx", openapi: "openapi.json" },
     permissions: [{ resource: "settings", action: "manage", name: "管理 CRM 业务配置" }, ...CRM_CUSTOMER_PERMISSIONS,
       ...CRM_CUSTOMER_ACCESS_PERMISSIONS, ...CRM_CONTACT_PERMISSIONS, ...CRM_CONTACT_POINT_PERMISSIONS,
-      ...CRM_ATTACHMENT_PERMISSIONS, ...CRM_TIMELINE_PERMISSIONS, ...CRM_OPPORTUNITY_PERMISSIONS],
+      ...CRM_ATTACHMENT_PERMISSIONS, ...CRM_TIMELINE_PERMISSIONS, ...CRM_MANUAL_ACTIVITY_PERMISSIONS, ...CRM_OPPORTUNITY_PERMISSIONS],
     scope: { kind: "tenant" },
     data: { version: CRM_DATA_VERSION, readable: CRM_DATA_READABLE, migrations: CRM_MIGRATIONS },
     requires: [],
     assets: ["package.json", "admin/customers.tsx", "admin/customer-access.tsx", "admin/contacts.tsx", "admin/contact-points.tsx",
-      "admin/timeline.tsx", "admin/pipeline-settings.tsx", "admin/opportunities.tsx", "admin/opportunity-resolution.tsx", "admin/opportunity-evidence.tsx", "admin/opportunity-tasks.tsx", "admin/opportunity-migration.tsx", "admin/opportunity-stakeholders.tsx", "admin/opportunity-board.tsx", "admin/opportunity-board.css", ...modules.map(name => `dist/${name}.js`),
+      "admin/timeline.tsx", "admin/manual-activities.tsx", "admin/pipeline-settings.tsx", "admin/opportunities.tsx", "admin/opportunity-resolution.tsx", "admin/opportunity-evidence.tsx", "admin/opportunity-tasks.tsx", "admin/opportunity-migration.tsx", "admin/opportunity-stakeholders.tsx", "admin/opportunity-board.tsx", "admin/opportunity-board.css", ...modules.map(name => `dist/${name}.js`),
       ...["index", ...modules].map(name => `dist/${name}.d.ts`)]
   });
 }
