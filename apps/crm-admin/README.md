@@ -8,6 +8,8 @@
 
 双 Core 模式使用独立的 [rental-collaboration-main.tsx](src/rental-collaboration-main.tsx)，同时登记 Rental 与 CRM 的正式页面贡献。Rental 原经营空间、通知、公共管理页与 CRM 共用一份浏览器会话、运输和公共后台外壳；未获 Core 成员或业务权限的页面仍不可访问。单 CRM 模式不导入 Rental。
 
+Vite 在 HTML 模块解析前选择对应入口，开发和生产构建使用相同模式；只在 HTML 输出后改脚本地址无法切换已编译的入口。验收须在实际产物同时核到两套 Core 页面和 Rental 经营空间。
+
 本地开发可显式设置 `VITE_SHOW_ACCOUNT_SHORTCUTS=true`，展示原 `demo/admin`、`demo2/admin`、`platform/admin` 填号及演示密码设置。服务端仍须显式选择原 `personal-demo` 部署配置及 `LOCAL_DEMO_PASSWORD_RESET_ENABLED=true`；只在 loopback 开发环境使用，前端开关不授予重置权限。该入口不生成或覆盖业务数据。
 
 - [main.tsx](src/main.tsx)：注册 CRM 页面贡献，并创建唯一公共浏览器会话与后台应用。当前 Core 提供 `/cores/crm/settings` 配置页；宿主不复制页面或业务实现。
