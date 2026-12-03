@@ -10,6 +10,7 @@ import { CreateCrmOpportunitySchema, CrmOpportunityCreateOptionsSchema, CrmOppor
   MoveCrmOpportunitySchema, UpdateCrmOpportunitySchema, CrmOpportunityMigrationPreviewSchema } from "@rental-os/crm-core/opportunity-contracts";
 import type { z } from "zod";
 import { OpportunityStakeholders } from "./opportunity-stakeholders";
+import { CrmEvidenceHistory } from "./opportunity-evidence";
 import { CrmOpportunityMigration } from "./opportunity-migration";
 import { CrmOpportunityResolution, type CrmResolutionDraft } from "./opportunity-resolution";
 
@@ -66,6 +67,8 @@ function Opportunities({ customerId, tenantId, userId, initialOpportunity, initi
   const [migration, setMigration] = useState<Detail>();
   const [stakeholdersOpen, setStakeholdersOpen] = useState(false), [stakeholdersDirty, setStakeholdersDirty] = useState(false);
   const stakeholderRead = [{ resource: "contact", action: "read" }, { resource: "contact-point", action: "read" }];
+  const canReadAttachments = host.canAccess(CRM_CORE_ID, [{ resource: "attachment", action: "read" }]);
+  const canDownloadEvidence = canReadAttachments && host.canAccess(CRM_CORE_ID, [{ resource: "attachment", action: "download" }]);
   const canSeeStakeholders = host.canAccess(CRM_CORE_ID, stakeholderRead);
   const can = (action: "create" | "update" | "close" | "reopen" | "migrate") => host.canAccess(CRM_CORE_ID, [{ resource: "opportunity", action }]);
   const recordPath = selected ? `${base}/records/${encodeURIComponent(selected)}` : "";
@@ -236,6 +239,7 @@ function Opportunities({ customerId, tenantId, userId, initialOpportunity, initi
             {result.outcome === "won" ? <>
               {result.amount && <p>成交总额 {result.amount.value} {result.amount.currency}</p>}
               {result.zeroReason && <p>零额原因 {result.zeroReason}</p>}
+              {canReadAttachments && <CrmEvidenceHistory opportunityId={displayed.id} closeId={result.id} canDownload={canDownloadEvidence} />}
               <p>{result.evidence.source} · {result.evidence.description} · {result.evidence.verification === "verified" ? "已人工核验" : "待核验"}</p>
             </> : <p>{result.reason}{result.competitor && ` · ${result.competitor}`}{result.note && ` · ${result.note}`}</p>}
           </details>)}
@@ -292,7 +296,7 @@ function Opportunities({ customerId, tenantId, userId, initialOpportunity, initi
       }}
       submit={parse => submit(`${recordPath}/migrate`, "migrated", parse, migration.opportunity.id)} />}
     {resolution && <CrmOpportunityResolution key={`${resolution.kind}/${resolution.detail.opportunity.id}`}
-      draft={resolution} disabled={disabled} initialCurrency={options.data?.defaultCurrency} cancel={() => setResolution(undefined)}
+      draft={resolution} disabled={disabled} canReadAttachments={canReadAttachments} initialCurrency={options.data?.defaultCurrency} cancel={() => setResolution(undefined)}
       submit={(action, parse, id) => submit(`${base}/records/${encodeURIComponent(id)}/${action === "closed" ? "close" : "reopen"}`,
         action, parse, id)} />}
   </CorePage>;

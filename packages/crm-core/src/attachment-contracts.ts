@@ -9,6 +9,8 @@ export const CrmAttachmentScopeSchema = z.object({
   objectType: CrmAttachmentObjectTypeSchema, objectId: CrmIdSchema
 }).strict();
 export type CrmAttachmentScope = z.infer<typeof CrmAttachmentScopeSchema>;
+export const CrmOpportunityEvidenceScopeSchema = z.object({ opportunityId: CrmIdSchema, closeId: CrmIdSchema }).strict();
+export type CrmOpportunityEvidenceScope = z.infer<typeof CrmOpportunityEvidenceScopeSchema>;
 export const CrmFileIdSchema = z.string().regex(/^file_[a-f0-9]{32}$(?![\s\S])/);
 export const CrmAttachmentMimeSchema = z.enum(["application/pdf", "image/jpeg", "image/png", "text/plain"]);
 export const CrmAttachmentNameSchema = z.string().trim().min(1).max(180).regex(/^[^"\\/\u0000-\u001f\u007f]+$(?![\s\S])/);
@@ -34,6 +36,10 @@ export const CrmAttachmentListQuerySchema = z.object({
 export const CrmAttachmentListSchema = z.object({
   rows: z.array(CrmAttachmentSchema).max(100), next: CrmFileIdSchema.optional()
 }).strict();
+export const CrmOpportunityEvidenceListSchema = z.object({ rows: z.array(CrmAttachmentSchema).max(10) }).strict();
+export const CrmOpportunityEvidenceContentSchema = CrmAttachmentSchema.extend({
+  base64: z.string().min(4).max(4 * Math.ceil(CRM_ATTACHMENT_MAX_BYTES / 3))
+});
 export const CrmAttachmentDetachReceiptSchema = z.object({
   fileAssetId: CrmFileIdSchema, operationId: CrmIdSchema, detached: z.literal(true)
 }).strict();

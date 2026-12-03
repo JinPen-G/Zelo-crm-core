@@ -1,6 +1,7 @@
 /** 商机的正向金额使用十进制字符串，未填值与零值分开。 */
 import { z } from "zod";
 import { CrmIdSchema, CrmMemberIdSchema, CrmRevisionSchema } from "./contract-values";
+import { CrmFileIdSchema } from "./attachment-contracts";
 import { CrmCustomerNameSchema, CrmPartyKindSchema } from "./customer-contracts";
 import { CrmContactPointKindSchema, CrmContactPointSchema } from "./contact-point-contracts";
 import { CrmCurrencySchema, CrmStageRequirementSchema, CrmStageSchema } from "./contracts";
@@ -75,7 +76,7 @@ const closeCommand = existing.extend({ date: CrmOpportunityDateSchema });
 export const CloseCrmOpportunitySchema = z.discriminatedUnion("outcome", [
   closeCommand.extend({ outcome: z.literal("won"), amount: CrmOpportunityAmountSchema, zeroReason: reason.optional(),
     evidence: z.object({ source: z.string().trim().min(1).max(120), description: reason,
-      verification: z.enum(["reported", "verified"]) }).strict() }),
+      verification: z.enum(["reported", "verified"]), fileIds: z.array(CrmFileIdSchema).max(10).optional() }).strict() }),
   closeCommand.extend({ outcome: z.literal("lost"), reason, competitor: z.string().trim().min(1).max(120).optional(),
     note: z.string().trim().min(1).max(240).optional() })
 ]);

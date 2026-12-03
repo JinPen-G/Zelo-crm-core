@@ -15,7 +15,7 @@ import { createCrmServer } from "./server";
 import { CrmSettingsService } from "./service";
 import { CrmCustomerService } from "./customer-service";
 import { CrmOpportunityService } from "./opportunity-service";
-import { createMysqlCrmOpportunityExecution } from "./opportunity-mysql";
+import { createMysqlCrmOpportunityExecution, lockCrmOpportunityAttachmentParent } from "./opportunity-mysql";
 import { createCrmCustomerAccessService, type CrmCustomerAccessService } from "./customer-access-service";
 import { CrmContactService } from "./contact-service";
 import { CrmContactPointService } from "./contact-point-service";
@@ -24,7 +24,7 @@ import { createMysqlCrmContactExecution } from "./contact-mysql";
 import { createCrmCustomerAuthority } from "./customer-platform";
 import { createMysqlCrmCustomerExecution, MysqlCrmCustomerRepository } from "./customer-mysql";
 import type { CrmAttachmentScope } from "./attachment-contracts";
-import type { CrmAttachmentPermission } from "./attachment-runtime";
+import type { CrmAttachmentPermission, CrmFileAssetReader } from "./attachment-runtime";
 export { createCrmAttachmentRuntime } from "./attachment-runtime";
 import { createCrmTimelineAuthority } from "./timeline-platform";
 import { createMysqlCrmTimelineExecution } from "./timeline-mysql";
@@ -60,6 +60,7 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
   resolveTransaction(transaction: CoreTransaction, scope: CoreScopeReference): Tx;
   /** 已持原主体/成员锁时复用当前事务观察部署，避免另申请根连接。 */
   deploymentForTransaction?: (transaction: Tx) => CoreDeploymentAvailability;
+  attachmentAssets?: (transaction: Tx) => CrmFileAssetReader;
   timelineParticipants?: Parameters<typeof createCrmTimelineAuthority<Tx>>[0]["participants"];
 }): CrmPlatformHost<Tx> {
   const principals = new PlatformPrincipalAuthority<Tx>(input.users);
@@ -143,7 +144,7 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
   const customerAuthority = createCrmCustomerAuthority({ principals, access, audit: input.audit });
   const customers = new CrmCustomerService(createMysqlCrmCustomerExecution(input.database, customerAuthority));
   const opportunities = new CrmOpportunityService(createMysqlCrmOpportunityExecution({
-    database: input.database, audit: input.audit,
+    database: input.database, audit: input.audit, attachmentAssets: input.attachmentAssets,
     authorize: (tx, request) => customerAuthority.authorize(tx, request, "opportunity")
   }));
   const customerAccess = createCrmCustomerAccessService({
@@ -173,6 +174,12 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
   }));
   return { service: new CrmSettingsService(execution), customers, opportunities, customerAccess, contacts, contactPoints, timeline, collaborationObjects: timelineAuthority.objects,
     async authorizeAttachment(tx, principal, scope, action) {
+      if (scope.objectType === "opportunity") {
+        const lease = await customerAuthority.authorize(tx, { principal, action: "read", purpose: "business", mutation: false,
+          opportunityLifecycle: "attachment-opportunity" }, "opportunity", ["crm:attachment:read", `crm:attachment:${action}`]);
+        await lockCrmOpportunityAttachmentParent(tx, lease.tenantId, lease.userId, scope.objectId, action === "upload" || action === "detach");
+        return lease;
+      }
       if (scope.objectType !== "customer") throw new CrmError("denied", "该业务对象尚未接入附件");
       const lease = await customerAuthority.authorize(tx, { principal, action: "read", purpose: "business", mutation: false },
         "attachment", [`crm:attachment:${action}`]);

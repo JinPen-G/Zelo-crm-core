@@ -2,13 +2,21 @@
 import { CrmIdSchema } from "./contract-values";
 import { BeginCrmAttachmentSchema, CompleteCrmAttachmentSchema, CrmAttachmentDetachReceiptSchema, CrmAttachmentListQuerySchema,
   CrmAttachmentListSchema, CrmAttachmentSchema, CrmAttachmentScopeSchema, CrmAttachmentSessionSchema, CrmFileIdSchema,
-  DetachCrmAttachmentSchema } from "./attachment-contracts";
+  DetachCrmAttachmentSchema, CrmOpportunityEvidenceScopeSchema, CrmOpportunityEvidenceListSchema, CrmOpportunityEvidenceContentSchema } from "./attachment-contracts";
 
 const path = "attachments/:objectType/:objectId";
 const file = CrmAttachmentScopeSchema.extend({ fileId: CrmFileIdSchema });
 const session = CrmAttachmentScopeSchema.extend({ sessionId: CrmIdSchema });
 const common = { resource: "attachment", purpose: "business", startsNewBusiness: false } as const;
+const evidence = "attachments/opportunity/:opportunityId/close-results/:closeId";
 export const CRM_ATTACHMENT_HTTP = {
+  opportunityEvidenceList: { ...common, method: "GET", path: evidence, permission: "read", params: CrmOpportunityEvidenceScopeSchema,
+    summary: "读取原赢单结果的冻结附件依据", response: CrmOpportunityEvidenceListSchema },
+  opportunityEvidenceContent: { ...common, method: "POST", path: `${evidence}/file/:fileId/content`, permission: "download",
+    params: CrmOpportunityEvidenceScopeSchema.extend({ fileId: CrmFileIdSchema }),
+    summary: "通过后台请求信封读取原赢单附件的获权内容", response: CrmOpportunityEvidenceContentSchema },
+  opportunityEvidenceDownload: { ...common, method: "POST", path: `${evidence}/file/:fileId/download`, permission: "download",
+    params: CrmOpportunityEvidenceScopeSchema.extend({ fileId: CrmFileIdSchema }), summary: "下载原赢单结果的获权附件", binaryResponse: true },
   attachmentList: { ...common, method: "POST", path: `${path}/query`, permission: "read", summary: "读取当前业务对象的附件清单",
     params: CrmAttachmentScopeSchema, body: CrmAttachmentListQuerySchema, response: CrmAttachmentListSchema },
   attachmentBegin: { ...common, method: "POST", path: `${path}/upload`, permission: "upload", summary: "创建或核对当前对象的原上传会话",

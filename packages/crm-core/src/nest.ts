@@ -283,28 +283,59 @@ export class CrmController {
       return this.fileRuntime().complete(who, scope, sessionId, body);
     });
   }
+  @Get(CRM_HTTP.opportunityEvidenceList.path)
+  opportunityEvidenceList(@Param() params: unknown, @Res({ passthrough: true }) response: ServerResponse) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return this.invoke(who => this.fileRuntime().closeEvidence(who, CRM_HTTP.opportunityEvidenceList.params.parse(params)));
+  }
+  @Post(CRM_HTTP.opportunityEvidenceContent.path) @HttpCode(200)
+  opportunityEvidenceContent(@Param() params: unknown, @Req() request: IncomingMessage, @Res({ passthrough: true }) response: ServerResponse) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return this.invoke(async who => {
+      this.requireWholeAttachment(request);
+      const { fileId, ...target } = CRM_HTTP.opportunityEvidenceContent.params.parse(params);
+      let content: z.infer<typeof CRM_HTTP.opportunityEvidenceContent.response> | undefined;
+      await this.fileRuntime().downloadEvidence(who, target, fileId, async (bytes, display) => {
+        content = CRM_HTTP.opportunityEvidenceContent.response.parse({ ...display, base64: bytes.toString("base64") });
+      });
+      if (!content) throw new ServiceUnavailableException("当前附件内容不可用");
+      return content;
+    });
+  }
+  @Post(CRM_HTTP.opportunityEvidenceDownload.path) @SetMetadata(RAW_HTTP_RESPONSE, true) @HttpCode(200)
+  opportunityEvidenceDownload(@Param() params: unknown, @Req() request: IncomingMessage, @Res() response: ServerResponse) {
+    return this.invoke(who => {
+      this.requireWholeAttachment(request);
+      const { fileId, ...target } = CRM_HTTP.opportunityEvidenceDownload.params.parse(params);
+      return this.fileRuntime().downloadEvidence(who, target, fileId, (bytes, display) => this.sendAttachment(response, bytes, display.fileName));
+    });
+  }
   @Post(CRM_HTTP.attachmentDownload.path) @SetMetadata(RAW_HTTP_RESPONSE, true) @HttpCode(200)
   downloadAttachment(@Param() params: unknown, @Req() request: IncomingMessage, @Res() response: ServerResponse) {
     return this.invoke(who => {
-      if (request.headers.range !== undefined) throw new HttpException("附件仅支持完整下载", 416);
+      this.requireWholeAttachment(request);
       const { fileId, ...scope } = CRM_HTTP.attachmentDownload.params.parse(params);
-      return this.fileRuntime().download(who, scope, fileId, async (bytes, display) => {
-        if (response.destroyed) return;
-        const name = Buffer.from(display.fileName, "utf8").toString("utf8");
-        const encoded = encodeURIComponent(name).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
-        response.setHeader("Cache-Control", "private, no-store");
-        response.setHeader("X-Content-Type-Options", "nosniff");
-        response.setHeader("Content-Type", "application/octet-stream");
-        response.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encoded}`);
-        response.setHeader("Content-Length", bytes.length);
-        const deadline = setTimeout(() => response.destroy(), 30_000);
-        try {
-          const sent = finished(response, { cleanup: true });
-          response.end(bytes);
-          try { await sent; } catch (error) { if (!response.destroyed) throw error; }
-        } finally { clearTimeout(deadline); }
-      });
+      return this.fileRuntime().download(who, scope, fileId, (bytes, display) => this.sendAttachment(response, bytes, display.fileName));
     });
+  }
+  private requireWholeAttachment(request: IncomingMessage) {
+    if (request.headers.range !== undefined) throw new HttpException("附件仅支持完整下载", 416);
+  }
+  private async sendAttachment(response: ServerResponse, bytes: Buffer, fileName: string) {
+    if (response.destroyed) return;
+    const name = Buffer.from(fileName, "utf8").toString("utf8");
+    const encoded = encodeURIComponent(name).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+    response.setHeader("Cache-Control", "private, no-store");
+    response.setHeader("X-Content-Type-Options", "nosniff");
+    response.setHeader("Content-Type", "application/octet-stream");
+    response.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encoded}`);
+    response.setHeader("Content-Length", bytes.length);
+    const deadline = setTimeout(() => response.destroy(), 30_000);
+    try {
+      const sent = finished(response, { cleanup: true });
+      response.end(bytes);
+      try { await sent; } catch (error) { if (!response.destroyed) throw error; }
+    } finally { clearTimeout(deadline); }
   }
   @Post(CRM_HTTP.attachmentDetach.path) @HttpCode(200)
   detachAttachment(@Param() params: unknown, @Body() body: unknown) {

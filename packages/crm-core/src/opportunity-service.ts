@@ -33,6 +33,7 @@ export interface CrmOpportunityUnit {
   update(value: CrmOpportunityRecord, expectedRevision: number, oldPipelineVersion?: number): Promise<void>;
   append(id: string, event: CrmOpportunityStageEvent): Promise<void>;
   saveClose(value: CrmOpportunityCloseRecord): Promise<void>;
+  retainCloseFiles?(principal: CorePrincipal, id: string, closeId: string, fileIds: string[]): Promise<void>;
   readClose(opportunityId: string, closeId: string): Promise<CrmOpportunityCloseRecord | undefined>;
   closeHistory(opportunityId: string, before: number | undefined, limit: number): Promise<CrmOpportunityCloseRecord[]>;
   stakeholders(id: string): Promise<CrmOpportunityStakeholder[]>;
@@ -322,6 +323,8 @@ export class CrmOpportunityService {
 
   close(principal: CorePrincipal, customerId: string, id: string, input: unknown) {
     const command = CloseCrmOpportunitySchema.parse(input);
+    const fileIds = command.outcome === "won" ? command.evidence.fileIds ?? [] : [];
+    if (new Set(fileIds).size !== fileIds.length) throw new CrmError("state_conflict", "成交附件不能重复");
     return this.run(principal, customerId, "update", async unit => {
       CrmIdSchema.parse(id);
       const payload = [id, command];
@@ -345,14 +348,21 @@ export class CrmOpportunityService {
       const base = { id: closeId, revision, opportunityId: id, customerId, date: command.date, recordedAt, timeZone,
         actorId: principal.subjectId, ownerId: value.ownerId, pipelineVersion: value.pipelineVersion, stageId: value.stageId,
         stageName: stage.name, expectedAmount: value.expectedAmount, expectedCloseDate: value.expectedCloseDate };
+      const evidence = command.outcome === "won" ? {
+        source: command.evidence.source, description: command.evidence.description, verification: command.evidence.verification
+      } : undefined;
       const snapshot = CrmOpportunityCloseRecordSchema.parse(command.outcome === "won"
-        ? { ...base, outcome: "won", amount: command.amount, zeroReason: command.zeroReason, evidence: command.evidence }
+        ? { ...base, outcome: "won", amount: command.amount, zeroReason: command.zeroReason, evidence }
         : { ...base, outcome: "lost", reason: command.reason, competitor: command.competitor, note: command.note });
       const changed: CrmOpportunityRecord = { ...value, revision, updatedAt: recordedAt, status: command.outcome, currentCloseId: closeId };
       await unit.saveClose(snapshot);
+      if (fileIds.length) {
+        if (!unit.retainCloseFiles) throw new CrmError("not_initialized", "当前宿主尚未装配成交附件");
+        await unit.retainCloseFiles(principal, id, closeId, fileIds);
+      }
       await unit.update(changed, value.revision);
       return this.record(unit, principal, command.operationId, changed, "closed", payload);
-    }, "business", "close");
+    }, "business", fileIds.length ? "close-with-files" : "close");
   }
   reopen(principal: CorePrincipal, customerId: string, id: string, input: unknown) {
     const command = ReopenCrmOpportunitySchema.parse(input);

@@ -5,16 +5,18 @@ import { CrmCurrencySchema } from "@rental-os/crm-core/contracts";
 import { CloseCrmOpportunitySchema, ReopenCrmOpportunitySchema,
   type CrmOpportunityDetailSchema } from "@rental-os/crm-core/opportunity-contracts";
 import type { z } from "zod";
+import { CrmEvidencePicker } from "./opportunity-evidence";
 
 type Detail = z.infer<typeof CrmOpportunityDetailSchema>;
 type Currency = z.infer<typeof CrmCurrencySchema>;
 export type CrmResolutionDraft = { kind: "won" | "lost" | "reopen"; detail: Detail };
 export type SubmitCrmResolution = (action: "closed" | "reopened", parse: (operationId: string) => unknown, id: string) => Promise<void>;
 
-export function CrmOpportunityResolution({ draft, disabled, initialCurrency, submit, cancel }: {
-  draft: CrmResolutionDraft; disabled: boolean; initialCurrency?: Currency; submit: SubmitCrmResolution; cancel(): void;
+export function CrmOpportunityResolution({ draft, disabled, initialCurrency, canReadAttachments, submit, cancel }: {
+  draft: CrmResolutionDraft; disabled: boolean; initialCurrency?: Currency; canReadAttachments: boolean; submit: SubmitCrmResolution; cancel(): void;
 }) {
   const record = draft.detail.opportunity;
+  const [fileIds, setFileIds] = useState<string[]>([]);
   const [date, setDate] = useState(draft.detail.today), [amount, setAmount] = useState("");
   const [currency, setCurrency] = useState(record.expectedAmount?.currency ?? initialCurrency);
   const [reason, setReason] = useState(""), [source, setSource] = useState(""), [description, setDescription] = useState("");
@@ -28,7 +30,7 @@ export function CrmOpportunityResolution({ draft, disabled, initialCurrency, sub
   const payload = draft.kind === "reopen" ? { ...common, closeId: record.currentCloseId, stageId, basis, reason,
     expectedPipelineVersion: draft.detail.currentPipeline.version }
     : draft.kind === "won" ? { ...common, date, outcome: "won", amount: { value: amount.trim(), currency },
-      zeroReason: zero ? reason : undefined, evidence: { source, description, verification } }
+      zeroReason: zero ? reason : undefined, evidence: { source, description, verification, fileIds: fileIds.length ? fileIds : undefined } }
       : { ...common, date, outcome: "lost", reason, competitor: competitor.trim() || undefined, note: note.trim() || undefined };
   const valid = schema.safeParse({ ...payload, operationId: "check" }).success;
   return <section>
@@ -44,6 +46,7 @@ export function CrmOpportunityResolution({ draft, disabled, initialCurrency, sub
       <Select aria-label="依据核验状态" value={verification} options={[
         { value: "reported", label: "已报告，待核验" }, { value: "verified", label: "已人工核验" }
       ]} disabled={disabled} onChange={setVerification} />
+      {canReadAttachments && <CrmEvidencePicker opportunityId={record.id} fileIds={fileIds} disabled={disabled} onChange={setFileIds} />}
     </>}
     {draft.kind === "lost" && <>
       <label>竞争对手（可选）<Input value={competitor} maxLength={120} disabled={disabled} onChange={event => setCompetitor(event.target.value)} /></label>
@@ -60,7 +63,7 @@ export function CrmOpportunityResolution({ draft, disabled, initialCurrency, sub
     </>}
     {(draft.kind !== "won" || zero) && <label>{draft.kind === "lost" ? "失单原因" : draft.kind === "reopen" ? "重开原因" : "零金额成交原因"}
       <Input value={reason} maxLength={240} disabled={disabled} onChange={event => setReason(event.target.value)} /></label>}
-    <Button type="primary" disabled={disabled || !valid}
+    <Button type="primary" disabled={disabled || !valid || (!canReadAttachments && fileIds.length > 0)}
       onClick={() => void submit(action, operationId => schema.parse({ ...payload, operationId }), record.id)}>
       {draft.kind === "reopen" ? "确认重开" : "确认关闭"}
     </Button>

@@ -11,7 +11,8 @@ import { ServiceUnavailableException } from "@nestjs/common";
 import {
   BeginCrmAttachmentSchema, CompleteCrmAttachmentSchema, CrmAttachmentSchema, CrmAttachmentScopeSchema, CrmAttachmentSessionSchema,
   CrmAttachmentListQuerySchema, CrmAttachmentListSchema, CrmAttachmentDetachReceiptSchema, CrmFileIdSchema,
-  CRM_ATTACHMENT_SCENES, DetachCrmAttachmentSchema, type CrmAttachmentScope
+  CRM_ATTACHMENT_SCENES, DetachCrmAttachmentSchema, CrmOpportunityEvidenceScopeSchema, CrmOpportunityEvidenceListSchema,
+  type CrmAttachmentScope, type CrmOpportunityEvidenceScope
 } from "./attachment-contracts";
 import { CRM_CORE_ID, CrmError, CrmIdSchema } from "./contracts";
 
@@ -70,23 +71,52 @@ function projectSession({ sessionId, fileAssetId, status, expiresAt, uploadUrl, 
   return CrmAttachmentSessionSchema.parse({ sessionId, fileAssetId, status, expiresAt, uploadUrl, uploadHeaders });
 }
 
+export type CrmFileAssetReader = Pick<FileStorageApplicationTransaction["fileAsset"], "findFirst">;
+
+/** 普通关联要求未解绑。历史读取另传原关闭引用中的冻结摘要。 */
+export async function readCrmFrozenAttachment(tx: CoreHostSqlTransaction, assets: CrmFileAssetReader, principal: CorePrincipal,
+  scope: CrmAttachmentScope, fileId: string, historyHash?: string) {
+  const fileOwner = owner(principal, scope, false);
+  const row = await binding(tx, principal.tenantId, scope, fileId);
+  if (!row || row.fileAssetId !== fileId || row.objectType !== scope.objectType || row.objectId !== scope.objectId
+    || (historyHash === undefined ? Boolean(row.detachedAt) : historyHash !== row.contentHash))
+    throw new CrmError("not_found", "附件不存在或原关联不可用");
+  const asset = await assets.findFirst({ where: { id: fileId, tenantId: principal.tenantId, status: "active" } });
+  if (!asset || asset.id !== fileId || asset.tenantId !== principal.tenantId || asset.status !== "active")
+    throw new CrmError("not_found", "原附件不可读取");
+  requireOwner(principal.tenantId, fileOwner, asset);
+  if (frozenFileContentHash(asset) !== row.contentHash) throw new CrmError("state_conflict", "附件冻结依据已变化");
+  return { row, asset, display: project(asset) };
+}
+
+function opportunityScope({ opportunityId }: CrmOpportunityEvidenceScope): CrmAttachmentScope {
+  return { objectType: "opportunity", objectId: opportunityId };
+}
+
+async function readEvidence(tx: CoreHostSqlTransaction, tenantId: string, target: CrmOpportunityEvidenceScope, onlyFile?: string) {
+  // 同一个关闭结果只能读取其自己的冻结引用，即使相同商机稍后再次赢单。
+  const closures = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT id FROM crm_opportunity_close_results
+    WHERE tenant_id=${tenantId} AND opportunity_id=${target.opportunityId} AND id=${target.closeId}
+      AND JSON_UNQUOTE(JSON_EXTRACT(value,'$.outcome'))='won'`;
+  if (closures[0]?.id !== target.closeId) throw new CrmError("not_found", "原关闭结果不可访问");
+  const rows = await tx.$queryRaw<Array<{ fileId: string; contentHash: string }>>`
+    SELECT file_asset_id AS fileId, content_hash AS contentHash FROM crm_opportunity_close_files
+    WHERE tenant_id=${tenantId} AND opportunity_id=${target.opportunityId} AND close_id=${target.closeId}
+    AND (${onlyFile ?? null} IS NULL OR file_asset_id=${onlyFile ?? null}) ORDER BY file_asset_id LIMIT 11`;
+  if (rows.length > 10) throw new CrmError("state_conflict", "原关闭附件记录不一致");
+  return rows;
+}
+
 export function createCrmAttachmentRuntime<Tx extends TxWithFiles>(input: CrmAttachmentRuntimeInput<Tx>) {
   const inTransaction = <T>(work: (tx: Tx) => Promise<T>, tx?: Tx) => tx ? work(tx) : input.files.transaction(work);
-  const audit = (tx: Tx, principal: CorePrincipal, scope: CrmAttachmentScope, fileId: string, operationId: string, state: string) =>
+  const audit = (tx: Tx, principal: CorePrincipal, scope: CrmAttachmentScope, fileId: string, operationId: string, state: string, closeId?: string) =>
     input.audit.recordCoreBusinessReceipt(tx, { coreId: CRM_CORE_ID, tenantId: principal.tenantId, userId: principal.subjectId,
       targetType: "crm-attachment", targetId: fileId, operationId, revision: state === "detached" ? 2 : 1, state,
-      fingerprint: requestFingerprint([scope.objectType, scope.objectId, fileId, state]) });
+      fingerprint: requestFingerprint([scope.objectType, scope.objectId, fileId, state, ...(closeId ? [closeId] : [])]) });
 
-  const readAsset = async (tx: Tx, principal: CorePrincipal, scope: CrmAttachmentScope, fileId: string) => {
-    const row = await binding(tx, principal.tenantId, scope, fileId);
-    if (!row || row.detachedAt) throw new CrmError("not_found", "附件不存在或关联已解除");
-    const asset = await tx.fileAsset.findFirst({ where: { id: fileId, tenantId: principal.tenantId, status: "active" } });
-    if (!asset || asset.id !== fileId || asset.tenantId !== principal.tenantId || asset.status !== "active")
-      throw new CrmError("not_found", "原附件不可读取");
-    requireOwner(principal.tenantId, owner(principal, scope, false), asset);
-    if (frozenFileContentHash(asset) !== row.contentHash) throw new CrmError("state_conflict", "附件冻结依据已变化");
-    return { row, asset, display: project(asset) };
-  };
+  const readAsset = (tx: Tx, principal: CorePrincipal, scope: CrmAttachmentScope, fileId: string, historyHash?: string) =>
+    readCrmFrozenAttachment(tx, tx.fileAsset, principal, scope, fileId, historyHash);
 
   const authorityFor = (objectType: CrmAttachmentScope["objectType"]): FileStorageAuthority<CrmFileOwner, Tx> => ({
     binding: { businessModule: CRM_CORE_ID, businessType: objectType, uploadScene: CRM_ATTACHMENT_SCENES[objectType] },
@@ -128,6 +158,51 @@ export function createCrmAttachmentRuntime<Tx extends TxWithFiles>(input: CrmAtt
   const fileRecords = new FileStorageRepository(input.files.store);
   const reader = new CrmObjectBytes();
   let reads = 0;
+
+  async function download(principal: CorePrincipal, scope: CrmAttachmentScope, fileId: string,
+    deliver: (bytes: Buffer, display: ReturnType<typeof project>) => Promise<void>, history?: CrmOpportunityEvidenceScope) {
+    const checkedAsset = async (tx: Tx) => {
+      if (!history) return readAsset(tx, principal, scope, fileId);
+      const rows = await readEvidence(tx, principal.tenantId, history, fileId);
+      if (rows.length !== 1 || rows[0].fileId !== fileId) throw new CrmError("not_found", "附件并非该关闭结果的原依据");
+      return readAsset(tx, principal, scope, fileId, rows[0].contentHash);
+    };
+    CrmFileIdSchema.parse(fileId);
+    if (reads >= 4) throw new ServiceUnavailableException("附件读取繁忙，请稍后重试");
+    ++reads;
+    try {
+      const original = await input.files.transaction(async tx => {
+        const lease = await input.authorize(tx, principal, scope, "download");
+        const result = await checkedAsset(tx);
+        await lease.revalidate();
+        return result;
+      });
+      const config = await input.files.runtimeConfig(principal.tenantId, original.asset.storageProvider);
+      if (!config || frozenFileContentHash(original.asset, config) !== original.row.contentHash)
+        throw new ServiceUnavailableException("原附件存储配置不可用");
+      let bytes: Buffer;
+      try { bytes = await reader.read(config, original.asset); }
+      catch { throw new ServiceUnavailableException("暂时无法读取原附件"); }
+      if (bytes.length !== original.display.sizeBytes || createHash("sha256").update(bytes).digest("hex") !== original.row.contentHash)
+        throw new CrmError("state_conflict", "原附件的字节长度或摘要不一致");
+      const display = await input.files.transaction(async tx => {
+        await input.files.assertEnabled(tx, principal.tenantId, config);
+        const lease = await input.authorize(tx, principal, scope, "download");
+        const current = await checkedAsset(tx);
+        if (current.asset.storageKey !== original.asset.storageKey || current.row.contentHash !== original.row.contentHash
+          || current.asset.updatedAt.getTime() !== original.asset.updatedAt.getTime()
+          || requestFingerprint(current.display) !== requestFingerprint(original.display)
+          || frozenFileContentHash(current.asset, config) !== original.row.contentHash)
+          throw new CrmError("state_conflict", "读取期间附件依据已变化");
+        await audit(tx, principal, scope, fileId, randomUUID(), history ? "evidence_downloaded" : "downloaded", history?.closeId);
+        await lease.revalidate();
+        return current.display;
+      });
+      await deliver(bytes, display);
+    } finally {
+      --reads;
+    }
+  }
 
   return {
     async begin(principal: CorePrincipal, target: unknown, value: unknown) {
@@ -205,44 +280,24 @@ export function createCrmAttachmentRuntime<Tx extends TxWithFiles>(input: CrmAtt
         return CrmAttachmentDetachReceiptSchema.parse({ fileAssetId: fileId, operationId, detached: true });
       });
     },
-    async download(principal: CorePrincipal, target: unknown, fileId: string,
-      deliver: (bytes: Buffer, display: ReturnType<typeof project>) => Promise<void>) {
-      const scope = CrmAttachmentScopeSchema.parse(target);
-      CrmFileIdSchema.parse(fileId);
-      if (reads >= 4) throw new ServiceUnavailableException("附件读取繁忙，请稍后重试");
-      ++reads;
-      try {
-        const original = await input.files.transaction(async tx => {
-          const lease = await input.authorize(tx, principal, scope, "download");
-          const result = await readAsset(tx, principal, scope, fileId);
-          await lease.revalidate();
-          return result;
-        });
-        const config = await input.files.runtimeConfig(principal.tenantId, original.asset.storageProvider);
-        if (!config || frozenFileContentHash(original.asset, config) !== original.row.contentHash)
-          throw new ServiceUnavailableException("原附件存储配置不可用");
-        let bytes: Buffer;
-        try { bytes = await reader.read(config, original.asset); }
-        catch { throw new ServiceUnavailableException("暂时无法读取原附件"); }
-        if (bytes.length !== original.display.sizeBytes || createHash("sha256").update(bytes).digest("hex") !== original.row.contentHash)
-          throw new CrmError("state_conflict", "原附件的字节长度或摘要不一致");
-        const display = await input.files.transaction(async tx => {
-          await input.files.assertEnabled(tx, principal.tenantId, config);
-          const lease = await input.authorize(tx, principal, scope, "download");
-          const current = await readAsset(tx, principal, scope, fileId);
-          if (current.asset.storageKey !== original.asset.storageKey || current.row.contentHash !== original.row.contentHash
-            || current.asset.updatedAt.getTime() !== original.asset.updatedAt.getTime()
-            || requestFingerprint(current.display) !== requestFingerprint(original.display)
-            || frozenFileContentHash(current.asset, config) !== original.row.contentHash)
-            throw new CrmError("state_conflict", "读取期间附件依据已变化");
-          await audit(tx, principal, scope, fileId, randomUUID(), "downloaded");
-          await lease.revalidate();
-          return current.display;
-        });
-        await deliver(bytes, display);
-      } finally {
-        --reads;
-      }
+    async closeEvidence(principal: CorePrincipal, value: unknown) {
+      const target = CrmOpportunityEvidenceScopeSchema.parse(value), scope = opportunityScope(target);
+      return input.files.transaction(async tx => {
+        const lease = await input.authorize(tx, principal, scope, "read");
+        const references = await readEvidence(tx, principal.tenantId, target), rows = [];
+        for (const { fileId, contentHash } of references) {
+          rows.push((await readAsset(tx, principal, scope, fileId, contentHash)).display);
+        }
+        await lease.revalidate();
+        return CrmOpportunityEvidenceListSchema.parse({ rows });
+      });
+    },
+    download(principal: CorePrincipal, target: unknown, fileId: string, deliver: Parameters<typeof download>[3]) {
+      return download(principal, CrmAttachmentScopeSchema.parse(target), fileId, deliver);
+    },
+    downloadEvidence(principal: CorePrincipal, value: unknown, fileId: string, deliver: Parameters<typeof download>[3]) {
+      const target = CrmOpportunityEvidenceScopeSchema.parse(value);
+      return download(principal, opportunityScope(target), fileId, deliver, target);
     }
   };
 }

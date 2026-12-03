@@ -2,10 +2,12 @@
 import { empty, join, sqltag as sql } from "@prisma/client/runtime/library";
 import type { CoreHostSqlClient } from "@rental-os/core-host/mysql";
 import type { PlatformCoreBusinessAudit, PlatformCoreTransaction } from "@rental-os/platform-core-host";
-import { CRM_CORE_ID, CrmError, CrmRevisionSchema } from "./contracts";
+import { CRM_CORE_ID, CrmError, CrmIdSchema, CrmRevisionSchema } from "./contracts";
 import type { CrmCustomerAccess, CrmCustomerExecutionRequest } from "./customer-ports";
 import { CrmCustomerNameSchema, type CrmCustomer } from "./customer-contracts";
 import { CrmContactSchema } from "./contact-contracts";
+import type { CorePrincipal } from "@rental-os/core-contracts";
+import { readCrmFrozenAttachment, type CrmFileAssetReader } from "./attachment-runtime";
 import { CrmContactPointSchema } from "./contact-point-contracts";
 import { MysqlCrmCustomerRepository } from "./customer-mysql";
 import { createMysqlCrmRepository } from "./mysql";
@@ -201,8 +203,27 @@ class MysqlOpportunityUnit implements CrmOpportunityUnit {
   }
 }
 
+export async function lockCrmOpportunityAttachmentParent<Tx extends PlatformCoreTransaction>(
+  tx: Tx, tenantId: string, ownerId: string, opportunityId: string, mutation: boolean
+) {
+  const parents = await tx.$queryRaw<Array<{ customerId: string }>>`SELECT customer_id AS customerId
+    FROM crm_opportunities WHERE tenant_id=${tenantId} AND owner_id=${ownerId} AND id=${opportunityId}`;
+  if (!parents[0]) throw new CrmError("not_found", "商机不可访问");
+  const customerId = CrmIdSchema.parse(parents[0].customerId);
+  // 客户和商机的锁顺序与关闭命令一致，避免与冻结依据或转交相互越权。
+  const customer = await new MysqlCrmCustomerRepository(tx, tenantId, async () => { throw Error("Cannot write customer"); })
+    .customer(customerId, ownerId);
+  if (!customer || customer.id !== customerId || (mutation && customer.archived))
+    throw new CrmError("not_found", "客户不可访问或当前状态不允许此附件操作");
+  const rows = await tx.$queryRaw<ValueRow[]>`SELECT id,revision,pipeline_version AS pipelineVersion,value FROM crm_opportunities
+    WHERE tenant_id=${tenantId} AND customer_id=${customerId} AND owner_id=${ownerId} AND id=${opportunityId} FOR UPDATE`;
+  if (!rows[0] || decodeOpportunity(rows[0], ownerId, customerId).id !== opportunityId)
+    throw new CrmError("not_found", "商机不可访问");
+}
+
 export function createMysqlCrmOpportunityExecution<Tx extends PlatformCoreTransaction>(input: {
   database: CoreHostSqlClient<Tx>; audit: PlatformCoreBusinessAudit<Tx>;
+  attachmentAssets?: (tx: Tx) => CrmFileAssetReader;
   authorize(tx: Tx, request: CrmCustomerExecutionRequest): Promise<CrmCustomerAccess & { revalidate(): Promise<void> }>;
 }): CrmOpportunityExecution {
   const authorize = async (tx: Tx, request: CrmCustomerExecutionRequest) => {
@@ -261,7 +282,19 @@ export function createMysqlCrmOpportunityExecution<Tx extends PlatformCoreTransa
         tenantId: lease.tenantId, userId: actorId, coreId: CRM_CORE_ID, targetType: "crm-opportunity", targetId: receipt.opportunityId,
         operationId: receipt.operationId, revision: receipt.revision, fingerprint, state: receipt.action
       }));
-    const result = await work(unit);
+    const attachmentAssets = input.attachmentAssets;
+    const retainCloseFiles = attachmentAssets && request.opportunityLifecycle === "close-with-files"
+      ? async (principal: CorePrincipal, opportunityId: string, closeId: string, fileIds: string[]) => {
+        const assets = attachmentAssets(tx);
+        for (const fileId of [...fileIds].sort()) {
+          const { row } = await readCrmFrozenAttachment(tx, assets, principal, { objectType: "opportunity", objectId: opportunityId }, fileId);
+          const changed = await tx.$executeRaw`INSERT INTO crm_opportunity_close_files (tenant_id,opportunity_id,close_id,file_asset_id,content_hash)
+            VALUES (${lease.tenantId},${opportunityId},${closeId},${fileId},${row.contentHash})`;
+          if (changed !== 1) throw new CrmError("state_conflict", "成交附件依据未保存");
+        }
+      }
+      : undefined;
+    const result = await work(Object.assign(unit, { retainCloseFiles }));
     await lease.revalidate();
     return result;
   }, { isolationLevel: "ReadCommitted" }) };

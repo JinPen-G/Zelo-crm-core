@@ -49,6 +49,7 @@ export function composeCrmApplication(database: PlatformDatabaseClient, input: C
   const deploymentForTransaction = (transaction: PublicDatabaseTransaction): CoreDeploymentAvailability =>
     transactionCatalogues(transaction).availability;
   const crm = composeCrmPlatformHost<PublicDatabaseTransaction>({ ...dependencies, deploymentForTransaction,
+    attachmentAssets: tx => tx.fileAsset,
     deployment: {
       requireRegistered: coreId => catalogue.availability.requireRegistered(coreId),
       requireAvailable: (coreId, tenantId) => catalogue.availability.requireAvailable(coreId, tenantId)

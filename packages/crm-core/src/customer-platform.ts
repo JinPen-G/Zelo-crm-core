@@ -13,6 +13,8 @@ type OpportunityOperation = {
 };
 const opportunityOperations: Record<NonNullable<CrmCustomerExecutionRequest["opportunityLifecycle"]>, OpportunityOperation> = {
   close: { action: "update", permission: "close", dataVersion: "0.1.10" },
+  "close-with-files": { action: "update", permission: "close", dataVersion: "0.1.14" },
+  "attachment-opportunity": { action: "read", permission: "read", dataVersion: "0.1.14" },
   reopen: { action: "update", permission: "reopen", dataVersion: "0.1.10" },
   history: { action: "read", permission: "read", dataVersion: "0.1.10" },
   "migration-preview": { action: "read", permission: "migrate", dataVersion: "0.1.11", explicit: true },
@@ -40,7 +42,8 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
       const action = operation?.permission ?? request.action, permissionCode = `crm:${resource}:${action}`;
       const permissions = ["crm:customer:read", ...(resource === "access" ? ["crm:access:manage"] :
         [permissionCode, `crm:${resource}:read`]), ...additionalPermissions,
-        ...(operation?.readRelationships ? ["crm:contact:read", "crm:contact-point:read"] : [])];
+        ...(operation?.readRelationships ? ["crm:contact:read", "crm:contact-point:read"] : []),
+        ...(lifecycle === "close-with-files" ? ["crm:attachment:read"] : [])];
       const hasPermissions = (user: SystemUserRow) => permissions.every(permission =>
         operation?.explicit && permission === permissionCode ? user.permissions.includes(permission)
           : hasEffectivePermission(user.permissions, permission));
