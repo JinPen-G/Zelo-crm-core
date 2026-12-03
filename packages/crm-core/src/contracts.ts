@@ -4,7 +4,7 @@ import { CrmIdSchema, CrmMemberIdSchema, CrmRevisionSchema } from "./contract-va
 export { CrmIdSchema, CrmMemberIdSchema, CrmRevisionSchema } from "./contract-values";
 
 export const CRM_CORE_ID = "crm";
-export const CRM_CORE_VERSION = "0.1.18";
+export const CRM_CORE_VERSION = "0.1.19";
 export const CRM_DATA_VERSION = "0.1.17";
 export const CRM_DATA_READABLE = Object.freeze({ minInclusive: "0.1.0", maxExclusive: "0.2.0" });
 export const CrmTimeZoneSchema = z.string().min(1).max(80).refine(value => {
@@ -85,3 +85,4 @@ export * from "./attachment-contracts";
 export * from "./customer-access-contracts";
 export * from "./manual-activity-contracts";
 export * from "./customer-task-contracts";
+export * from "./customer-history-contracts";

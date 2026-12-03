@@ -36,7 +36,7 @@ npm run dev -w @rental-os/crm-admin
 
 完成服务端准备后，依次由 SaaS 管理者登记部署准入并开通租户 CRM，由租户管理者分配 CRM 成员和业务角色。首次绑定要求租户管理者本人也有 CRM 成员分配；日常维护要求 `crm:settings:manage`。未分配时菜单与直接地址均受公共会话目录限制，服务端对每个操作重新核权。未知结果保留原操作键，仅通过原收据核对。
 
-从 `/cores/crm/customers` 查看客户，从 `/cores/crm/opportunities` 查看商机，从 `/cores/crm/settings` 进入配置。客户和商机详情提供已实现的联系人、活动、待办及相关动作。Agent 页面、持续执行和对应宿主能力属于后续实现范围；导入后台或注册页面不会启用模型、后台任务或自动外发。
+从 `/cores/crm/customers` 查看客户，从 `/cores/crm/opportunities` 查看商机，从 `/cores/crm/settings` 进入配置。客户和商机详情提供已实现的联系人、活动、待办及相关动作。本人客户详情还提供[客户综合时间线](../../packages/crm-core/README.md#客户综合时间线)。Agent 页面、持续执行和对应宿主能力属于后续实现范围。
 
 ## 验证入口
 

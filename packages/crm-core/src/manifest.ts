@@ -39,7 +39,8 @@ const modules = ["contracts", "contract-values", "ports", "service", "server", "
   "contact-point-contracts", "contact-point-service", "contact-point-http", "contact-point-mysql",
   "attachment-contracts", "attachment-http", "attachment-runtime",
   "timeline-contracts", "timeline-service", "timeline-mysql", "timeline-platform", "timeline-http", "manual-activity-contracts", "manual-activity-service", "manual-activity-mysql", "manual-activity-http",
-  "customer-task-contracts", "customer-task-service", "customer-task-mysql", "customer-task-http", "data-plan", "collaboration", "collaboration-services"];
+  "customer-task-contracts", "customer-task-service", "customer-task-mysql", "customer-task-http",
+  "customer-history-contracts", "customer-history-service", "customer-history-mysql", "customer-history-http", "data-plan", "collaboration", "collaboration-services"];
 export function createCrmManifest(source: CoreManifest["source"]): CoreManifest {
   return CoreManifestSchema.parse({
     manifestVersion: 1, id: CRM_CORE_ID, name: "销售 CRM", description: "独立销售 CRM Core：客户、企业联系人与原服务跟进",
@@ -55,7 +56,7 @@ export function createCrmManifest(source: CoreManifest["source"]): CoreManifest 
     data: { version: CRM_DATA_VERSION, readable: CRM_DATA_READABLE, migrations: CRM_MIGRATIONS },
     requires: [],
     assets: ["package.json", "admin/customers.tsx", "admin/customer-access.tsx", "admin/contacts.tsx", "admin/contact-points.tsx",
-      "admin/timeline.tsx", "admin/manual-activities.tsx", "admin/customer-tasks.tsx", "admin/pipeline-settings.tsx", "admin/opportunities.tsx", "admin/opportunity-resolution.tsx", "admin/opportunity-evidence.tsx", "admin/opportunity-tasks.tsx", "admin/opportunity-migration.tsx", "admin/opportunity-stakeholders.tsx", "admin/opportunity-board.tsx", "admin/opportunity-board.css", ...modules.map(name => `dist/${name}.js`),
+      "admin/timeline.tsx", "admin/customer-history.tsx", "admin/manual-activities.tsx", "admin/customer-tasks.tsx", "admin/pipeline-settings.tsx", "admin/opportunities.tsx", "admin/opportunity-resolution.tsx", "admin/opportunity-evidence.tsx", "admin/opportunity-tasks.tsx", "admin/opportunity-migration.tsx", "admin/opportunity-stakeholders.tsx", "admin/opportunity-board.tsx", "admin/opportunity-board.css", ...modules.map(name => `dist/${name}.js`),
       ...["index", ...modules].map(name => `dist/${name}.d.ts`)]
   });
 }

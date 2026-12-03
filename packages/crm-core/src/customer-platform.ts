@@ -6,6 +6,7 @@ import { hasEffectivePermission } from "@rental-os/platform-server/permission-ma
 import { CRM_CORE_ID, CRM_DATA_READABLE, CrmError } from "./contracts";
 import type { CrmCustomerAccess, CrmCustomerExecutionRequest, CrmCustomerProfileRead, CrmStoredCustomerReceipt } from "./customer-ports";
 import type { SystemUserRow } from "@rental-os/platform-contracts";
+import type { CrmHistoryCategory } from "./customer-history-contracts";
 
 type OpportunityOperation = {
   action: CrmCustomerExecutionRequest["action"]; permission: string; dataVersion: string;
@@ -38,6 +39,17 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
         || !["business", "original_receipt"].includes(request.purpose) || request.purpose === "original_receipt" && request.action !== "read")
         throw new CrmError("denied", "CRM 客户操作不符合已登记动作");
       const lease = await input.principals.lock(transaction, request.principal, request.principal.tenantId);
+      if (request.customerHistory && (resource !== "customer" || request.action !== "read" || request.purpose !== "business"))
+        throw new CrmError("denied", "时间线必须使用当前客户业务读取资格");
+      const historyCategories = (user: SystemUserRow): CrmHistoryCategory[] | undefined => {
+        if (!request.customerHistory) return;
+        const result: CrmHistoryCategory[] = ["customer"];
+        if (hasEffectivePermission(user.permissions, "crm:activity:read")) result.push("activity");
+        if (hasEffectivePermission(user.permissions, "crm:task:read")) result.push("task");
+        if (hasEffectivePermission(user.permissions, "crm:opportunity:read")) result.push("opportunity");
+        if (result.includes("activity") && result.includes("task")) result.push("service");
+        return result;
+      };
       const lifecycle = request.opportunityLifecycle;
       const operation = lifecycle !== undefined && Object.hasOwn(opportunityOperations, lifecycle) ? opportunityOperations[lifecycle] : undefined;
       if (lifecycle !== undefined && (!operation || resource !== "opportunity" || request.purpose !== "business" || request.action !== operation.action))
@@ -93,6 +105,7 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
           || resource === "access" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.7" })
           || resource === "activity" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.16" })
           || resource === "task" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.17" })
+          || request.customerHistory && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.17" })
           || resource === "opportunity" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.9" })
           || operation && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: request.opportunityTaskPlan ? "0.1.15" : operation.dataVersion })
           || again && (!original || original.bindingId !== binding.bindingId || original.revision !== binding.revision || original.dataVersion !== binding.dataVersion))
@@ -109,12 +122,13 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
           readProbability: explicit("probability-read"), overrideProbability: explicit("probability-read") && explicit("probability-override"),
           redirectStage: explicit("stage-redirect")
         } : undefined;
-        return { user: current, profileRead: profile(current, binding), opportunityFields };
+        return { user: current, profileRead: profile(current, binding), opportunityFields, historyCategories: historyCategories(current) };
       };
-      const { user, profileRead, opportunityFields } = await verify(false);
-      return { tenantId: user.tenantId, userId: user.id, scope: "own", profileRead, opportunityFields, revalidate: async () => {
+      const { user, profileRead, opportunityFields, historyCategories: categories } = await verify(false);
+      return { tenantId: user.tenantId, userId: user.id, scope: "own", profileRead, opportunityFields, historyCategories: categories, revalidate: async () => {
         const current = await verify(true);
-        if (current.profileRead !== profileRead || JSON.stringify(current.opportunityFields) !== JSON.stringify(opportunityFields))
+        if (current.profileRead !== profileRead || JSON.stringify(current.opportunityFields) !== JSON.stringify(opportunityFields)
+          || JSON.stringify(current.historyCategories) !== JSON.stringify(categories))
           throw new CrmError("denied", "CRM 可访问范围已变化");
       } };
     },

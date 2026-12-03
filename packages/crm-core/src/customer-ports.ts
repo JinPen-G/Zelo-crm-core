@@ -2,6 +2,7 @@
 import type { CorePrincipal } from "@rental-os/core-contracts";
 import type { CrmAccess } from "./ports";
 import type { CrmOpportunityFieldAccess } from "./opportunity-service";
+import type { CrmHistoryCategory } from "./customer-history-contracts";
 import type { CrmCustomer, CrmCustomerPage, CrmCustomerQuery, CrmCustomerReceipt, CrmParty } from "./customer-contracts";
 
 export type CrmCustomerProfileRead = "shared" | "tenant";
@@ -9,6 +10,7 @@ export interface CrmCustomerAccess extends CrmAccess {
   readonly scope: "own";
   readonly profileRead?: CrmCustomerProfileRead;
   readonly opportunityFields?: CrmOpportunityFieldAccess;
+  readonly historyCategories?: CrmHistoryCategory[];
 }
 export interface CrmStoredCustomerReceipt extends CrmCustomerReceipt { tenantId: string; actorId: string; fingerprint: string }
 export interface CrmCustomerRepository {
@@ -29,6 +31,7 @@ export interface CrmCustomerExecutionRequest {
   opportunityLifecycle?: "close" | "reopen" | "history" | "migration-preview" | "migrate" | "stakeholders" | "stakeholder-edit" | "board" | "close-with-files" | "attachment-opportunity" | "tasks" | "task-create" | "task-process";
   opportunityTaskPlan?: boolean;
   taskProcess?: boolean;
+  customerHistory?: boolean;
 }
 export interface CrmCustomerExecution {
   run<T>(request: CrmCustomerExecutionRequest, work: (store: CrmCustomerRepository, access: CrmCustomerAccess) => Promise<T>): Promise<T>;

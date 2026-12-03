@@ -34,6 +34,9 @@ import type { CoreServerContribution } from "@rental-os/core-contracts";
 import { CrmManualActivityService } from "./manual-activity-service";
 import { createMysqlCrmManualActivityExecution } from "./manual-activity-mysql";
 import { CrmCustomerTaskService } from "./customer-task-service";
+import { CrmCustomerHistoryService } from "./customer-history-service";
+import { createMysqlCrmCustomerHistory } from "./customer-history-mysql";
+import { HttpException } from "@nestjs/common";
 import { createMysqlCrmCustomerTaskExecution } from "./customer-task-mysql";
 import type { CollaborationObjectParticipant } from "@rental-os/core-contracts/collaboration";
 
@@ -41,6 +44,7 @@ export interface CrmPlatformHost<Tx extends PlatformCoreTransaction> {
   opportunities: CrmOpportunityService;
   manualActivities: CrmManualActivityService;
   customerTasks: CrmCustomerTaskService;
+  customerHistory: CrmCustomerHistoryService;
   customerAccess: CrmCustomerAccessService;
   service: CrmSettingsService; customers: CrmCustomerService; contacts: CrmContactService; contactPoints: CrmContactPointService; timeline: CrmTimelineService<Tx>;
   collaborationObjects: CollaborationObjectParticipant<Tx>; principals: PlatformPrincipalAuthority<Tx>; server: CoreServerContribution;
@@ -177,6 +181,24 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
   }));
   const timelineAuthority = createCrmTimelineAuthority({ principals, users: input.users, access, audit: input.audit, participants: input.timelineParticipants });
   const timeline = new CrmTimelineService(createMysqlCrmTimelineExecution(input.database, timelineAuthority.authority));
+  const customerHistory = new CrmCustomerHistoryService(createMysqlCrmCustomerHistory({ database: input.database,
+    authorize: async (tx, principal) => {
+      const lease = await customerAuthority.authorize(tx, { principal, action: "read", purpose: "business", mutation: false, customerHistory: true });
+      return { ...lease, categories: (lease.historyCategories ?? []).filter(category => category !== "service" || Boolean(input.timelineParticipants)),
+        serviceHistoryAvailable: Boolean(input.timelineParticipants) };
+    },
+    observeSource: async (tx, principal, source) => {
+      if (!input.timelineParticipants) return false;
+      try {
+        await input.timelineParticipants.observeSource(tx, { principal, action: "read", purpose: "business", authentication: "session" }, source);
+        return true;
+      } catch (error) {
+        if (error instanceof CrmError && (error.code === "denied" || error.code === "not_found")
+          || error instanceof HttpException && [403, 404].includes(error.getStatus())) return false;
+        throw error;
+      }
+    }
+  }));
   const contactPoints = new CrmContactPointService(createMysqlCrmContactPointExecution(input.database, {
     authorize: (tx, request) => customerAuthority.authorize(tx, request, "contact-point", [
       ...(request.contact ? ["crm:contact:read"] : []),
@@ -187,7 +209,7 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
       operationId: result.operationId, revision: result.revision, fingerprint, state: result.action
     })
   }));
-  return { service: new CrmSettingsService(execution), customers, opportunities, manualActivities, customerTasks, customerAccess, contacts, contactPoints, timeline, collaborationObjects: timelineAuthority.objects,
+  return { service: new CrmSettingsService(execution), customers, opportunities, manualActivities, customerTasks, customerHistory, customerAccess, contacts, contactPoints, timeline, collaborationObjects: timelineAuthority.objects,
     async authorizeAttachment(tx, principal, scope, action) {
       if (scope.objectType === "opportunity") {
         const lease = await customerAuthority.authorize(tx, { principal, action: "read", purpose: "business", mutation: false,
