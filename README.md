@@ -17,7 +17,7 @@ node scripts/prepare-workspace.cjs --platform-repo '<固定Zelo目录>' --platfo
 
 解包后按 [API说明](apps/crm-api/README.md) 使用唯一宿主Client和正式迁移准备入口。输出 `crm.workspace.json` 固定所有源码、可执行npm锁和三方来源；来源投影文件不再被误当安装锁。当前源码候选未发布，准备成功也不代表数据库、HTTP或页面已通过。
 
-初始基线仅冻结原配置切片。后继候选在此来源之上补客户持久化、Activity/Task及跨Core窄适配，当前状态见[模块说明](packages/crm-core/README.md)；真实数据库及页面验收尚未完成。旧宿主相对平台配置与测试构建器仍须通过固定公共SDK接续；没有复制底座、原测试运行器、依赖、构建产物或私有资料。包内原 settings.test.cjs 完整保留，已有断言不删减。
+初始基线仅冻结原配置切片。后继候选在此来源之上补客户持久化、Activity/Task及跨Core窄适配，当前状态见[模块说明](packages/crm-core/README.md)。0.1.18 已在固定公共底座上通过本地单 CRM 标准包冷安装、真实 Auth/MySQL 冒烟及 Web 生产构建；浏览器和完整发行验收尚未完成。旧宿主相对平台配置与测试构建器仍须通过固定公共SDK接续；没有复制底座、原测试运行器、依赖、构建产物或私有资料。包内原 settings.test.cjs 完整保留，已有断言不删减。
 
 ## 原客户WIP检查点（未完成）
 
