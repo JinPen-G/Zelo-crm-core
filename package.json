@@ -1,6 +1,6 @@
 {
   "name": "zelo-crm-core",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "private": true,
   "license": "MIT",
   "description": "CRM独立源码；平台与组合宿主按固定SDK准备",

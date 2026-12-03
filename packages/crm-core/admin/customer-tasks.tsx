@@ -42,7 +42,8 @@ function CustomerTasks({ customerId, tenantId, userId }: { customerId: string; t
   const text = (zh: string, en: string) => locale === "en-US" ? en : zh;
   const at = (value: string) => new Date(value).toLocaleString(locale, { timeZone: schedule.data?.timeZone });
   const actionName = (action: CrmCustomerTaskReceipt["action"]) => action === "created" ? text("建立", "Created")
-    : action === "rescheduled" ? text("改期", "Rescheduled") : action === "completed" ? text("完成", "Completed") : text("取消", "Cancelled");
+    : action === "rescheduled" ? text("改期", "Rescheduled") : action === "transferred" ? text("交接", "Transferred")
+    : action === "completed" ? text("完成", "Completed") : text("取消", "Cancelled");
   const base = `/customers/${encodeURIComponent(customerId)}/tasks`, pageKey = [...queryKey, "customer-tasks", customerId];
   const journalKey = JSON.stringify(["core-operation", tenantId, userId, CRM_CORE_ID, "customer-task", customerId]);
   const readJournal = () => readSettingsReference(storage(), journalKey, parseReference);
@@ -66,7 +67,7 @@ function CustomerTasks({ customerId, tenantId, userId }: { customerId: string; t
   const query = useQuery({ queryKey: [...pageKey, "list", state, after, includeArchived], enabled: parent.isSuccess,
     retry: false, refetchOnWindowFocus: false, meta: { liveRefresh: false }, queryFn: async ({ signal }) => {
       const result = CrmCustomerTaskPageSchema.parse(await request(`${base}/query`, { method: "post", data: { state, after, includeArchived }, signal }));
-      if (result.rows.some(row => row.customerId !== customerId || row.assigneeId !== userId)) throw Error("CRM task scope mismatch");
+      if (result.rows.some(row => row.customerId !== customerId || row.state === "pending" && row.assigneeId !== userId)) throw Error("CRM task scope mismatch");
       return result;
     } });
   const history = useQuery({ queryKey: [...pageKey, "history", selected, historyBefore], enabled: Boolean(selected) && parent.isSuccess,

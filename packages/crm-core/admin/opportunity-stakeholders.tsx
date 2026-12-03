@@ -30,7 +30,7 @@ export function OpportunityStakeholders({ customerId, opportunityId, recordPath,
   }, retry: false });
   const data = view.data;
   const contacts = useQuery({ queryKey: [...queryKey, "opportunity-stakeholder-contacts", customerId, search, contactOffset],
-    enabled: Boolean(draft && !draft.reference && data?.customerKind === "organization"), retry: false, queryFn: async ({ signal }) => {
+    enabled: Boolean(draft && !draft.reference && data?.customerKind === "organization" && data.relationshipScope !== "opportunity"), retry: false, queryFn: async ({ signal }) => {
       const value = CrmContactPageSchema.parse(await request(`${base}/contacts/query`, {
         method: "post", data: { status: "active", search, offset: contactOffset, limit: pageSize }, signal
       }));
@@ -39,7 +39,7 @@ export function OpportunityStakeholders({ customerId, opportunityId, recordPath,
     } });
   const contactId = draft?.contactId;
   const points = useQuery({ queryKey: [...queryKey, "opportunity-stakeholder-points", customerId, contactId, pointOffset],
-    enabled: contactId !== undefined,
+    enabled: contactId !== undefined && data?.relationshipScope !== "opportunity",
     retry: false, queryFn: async ({ signal }) => {
       const value = CrmContactPointPageSchema.parse(await request(`${base}/contact-points/query`, {
         method: "post", data: { contactId: contactId ?? undefined, offset: pointOffset, limit: pageSize }, signal
@@ -58,6 +58,8 @@ export function OpportunityStakeholders({ customerId, opportunityId, recordPath,
   const close = () => { setDraft(undefined); onEditing(false); void view.refetch(); };
   const contactsAvailable = contacts.data?.rows.filter(row => !data?.entries.some(entry => entry.contactId === row.id)) ?? [];
   const pointOptions = [...new Map([...(points.data?.rows ?? []).map(row => [row.id, { value: row.id, label: row.value }] as const),
+    ...(data?.relationshipScope === "opportunity" ? data.entries.filter(entry => entry.contactId === contactId).flatMap(entry =>
+      entry.points.flatMap(point => point.active ? [[point.id, { value: point.id, label: point.value }] as const] : [])) : []),
     ...(draft?.points ?? []).map(point => [point.value, point] as const)]).values()];
   const valid = draft && draft.contactId !== undefined && draft.role.trim() && draft.points.length <= 10;
   return <section>
@@ -75,7 +77,7 @@ export function OpportunityStakeholders({ customerId, opportunityId, recordPath,
         </>}
       </li>)}</ul>
       {data?.entries.length === 0 && <p>暂无采购参与人。</p>}
-      {canEdit && data && (data.customerKind === "organization" || !data.entries.length) &&
+      {canEdit && data && data.relationshipScope !== "opportunity" && (data.customerKind === "organization" || !data.entries.length) &&
         <Button disabled={locked || Boolean(draft)} onClick={() => start()}>添加参与人</Button>}
       {draft && data && <section aria-label={draft.reference ? "编辑参与人" : "添加参与人"}>
         {!draft.reference && data.customerKind === "organization" ? <>

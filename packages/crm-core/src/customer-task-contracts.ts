@@ -26,7 +26,7 @@ export const ResolveCrmCustomerTaskSchema = z.discriminatedUnion("action", [
 export const ChangeCrmCustomerTaskSchema = z.discriminatedUnion("action", [
   RescheduleCrmCustomerTaskSchema, ...ResolveCrmCustomerTaskSchema.options
 ]);
-const action = z.enum(["created", "rescheduled", "completed", "cancelled"]);
+const action = z.enum(["created", "rescheduled", "completed", "cancelled", "transferred"]);
 export const CrmCustomerTaskVersionSchema = z.object({
   task: CrmCustomerTaskSchema, action, actorId: CrmMemberIdSchema, at: instant, reason: note.optional()
 }).strict();

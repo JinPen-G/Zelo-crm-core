@@ -35,6 +35,8 @@ export interface CrmOpportunityTasksUnit {
   saveDecision(opportunityId: string, closeId: string, plan: CrmOpportunityTaskPlanItem, revision: number, actorId: string): Promise<void>;
 }
 export interface CrmOpportunityUnit {
+  canCreate?: boolean;
+  relationshipScope?: "customer" | "opportunity";
   tasks?: CrmOpportunityTasksUnit;
   fields: CrmOpportunityFieldAccess;
   configuration(): Promise<{ pipeline: CrmPipeline; defaultCurrency: import("./contracts").CrmSettings["defaultCurrency"]; timeZone: string }>;
@@ -179,7 +181,7 @@ export class CrmOpportunityService {
   options(principal: CorePrincipal, customerId: string) {
     return this.run(principal, customerId, "read", async unit => {
       const { pipeline, defaultCurrency, timeZone } = await unit.configuration();
-      return { pipeline: projectedPipeline(pipeline, unit.fields), defaultCurrency, fields: unit.fields, today: tenantDate(this.clock(), timeZone) };
+      return { pipeline: projectedPipeline(pipeline, unit.fields), defaultCurrency, fields: unit.fields, today: tenantDate(this.clock(), timeZone), canCreate: unit.canCreate !== false };
     });
   }
   list(principal: CorePrincipal, customerId: string, input: unknown) {
@@ -287,7 +289,8 @@ export class CrmOpportunityService {
       const current = await this.current(unit, id);
       const entries = await unit.stakeholders(id), refs = await unit.stakeholderReferences(entries);
       return CrmOpportunityStakeholdersSchema.parse({ opportunityId: id, revision: current.revision,
-        customerKind: refs.customer.kind, customerName: refs.customer.name, entries: entries.map(entry => stakeholderView(entry, refs)) });
+        customerKind: refs.customer.kind, customerName: refs.customer.name, relationshipScope: unit.relationshipScope ?? "customer",
+        entries: entries.map(entry => stakeholderView(entry, refs)) });
     }, "business", "stakeholders");
   }
 
@@ -467,7 +470,7 @@ export class CrmOpportunityService {
         throw new CrmError("state_conflict", "商机当前关闭结果已变化");
       const closure = await unit.readClose(id, command.closeId);
       if (!closure || closure.id !== command.closeId || closure.customerId !== customerId
-        || closure.opportunityId !== id || closure.revision !== value.revision || closure.outcome !== value.status)
+        || closure.opportunityId !== id || closure.revision > value.revision || closure.outcome !== value.status)
         throw new CrmError("state_conflict", "商机原关闭快照不可用");
       this.checkWrites(unit, undefined, command.probabilityOverride);
       const { pipeline } = await unit.configuration();

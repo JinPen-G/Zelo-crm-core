@@ -14,6 +14,7 @@ import { CrmContactPointService } from "./contact-point-service";
 import { CrmManualActivityService } from "./manual-activity-service";
 import { CrmCustomerTaskService } from "./customer-task-service";
 import { CrmCustomerHistoryService } from "./customer-history-service";
+import { CrmCustomerHandoffService } from "./customer-handoff-service";
 import { CrmTimelineService } from "./timeline-service";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { finished } from "node:stream/promises";
@@ -28,6 +29,7 @@ export interface CrmHttpApplication { service: CrmSettingsService; customers: Cr
   manualActivities?: CrmManualActivityService;
   customerTasks?: CrmCustomerTaskService;
   customerHistory?: CrmCustomerHistoryService;
+  customerHandoff?: CrmCustomerHandoffService;
   reminderInbox?: ReturnType<typeof import("./task-reminder-mysql").createMysqlCrmTaskReminderInbox>;
   timeline: Pick<CrmTimelineService<never>, "list" | "recordService" | "createFollowUp" | "receipt">; principals: CrmPrincipalAccessor }
 const principalToken = Symbol("crm.principal"), applicationToken = Symbol("crm.application"), attachmentToken = Symbol("crm.attachments");
@@ -55,7 +57,35 @@ export class CrmController {
     @Inject(CrmManualActivityService) private readonly manualActivities: CrmManualActivityService | null = null,
     @Inject(CrmCustomerTaskService) private readonly customerTasks: CrmCustomerTaskService | null = null,
     @Inject(CrmCustomerHistoryService) private readonly customerHistory: CrmCustomerHistoryService | null = null,
-    @Inject(reminderInboxToken) private readonly reminderInbox: CrmHttpApplication["reminderInbox"] | null = null) {}
+    @Inject(reminderInboxToken) private readonly reminderInbox: CrmHttpApplication["reminderInbox"] | null = null,
+    @Inject(CrmCustomerHandoffService) private readonly customerHandoff: CrmCustomerHandoffService | null = null) {}
+  private handoffRuntime() {
+    if (!this.customerHandoff) throw new ServiceUnavailableException("当前宿主未装配客户交接");
+    return this.customerHandoff;
+  }
+  @Get(CRM_HTTP.customerHandoffScope.path)
+  customerHandoffScope(@Param() params: unknown) {
+    return this.invoke(who => this.handoffRuntime().scope(who, CRM_HTTP.customerHandoffScope.params.parse(params).customerId));
+  }
+  @Post(CRM_HTTP.customerHandoffCandidates.path) @HttpCode(200)
+  customerHandoffCandidates(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.handoffRuntime().candidates(who, CRM_HTTP.customerHandoffCandidates.params.parse(params).customerId, body));
+  }
+  @Post(CRM_HTTP.customerHandoffPreview.path) @HttpCode(200)
+  customerHandoffPreview(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.handoffRuntime().preview(who, CRM_HTTP.customerHandoffPreview.params.parse(params).customerId, body));
+  }
+  @Post(CRM_HTTP.customerHandoffCommit.path) @HttpCode(200)
+  customerHandoffCommit(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.handoffRuntime().commit(who, CRM_HTTP.customerHandoffCommit.params.parse(params).customerId, body));
+  }
+  @Get(CRM_HTTP.customerHandoffReceipt.path)
+  customerHandoffReceipt(@Param() params: unknown) {
+    return this.invoke(who => {
+      const { customerId, operationId } = CRM_HTTP.customerHandoffReceipt.params.parse(params);
+      return this.handoffRuntime().receipt(who, customerId, operationId);
+    });
+  }
   @Post(CRM_HTTP.taskReminderList.path) @HttpCode(200)
   taskReminderList(@Body() body: unknown) {
     return this.invoke(who => {
@@ -541,7 +571,8 @@ export class CrmHttpModule {
   static register(service: CrmSettingsService, principals: CrmPrincipalAccessor, customers: CrmCustomerService,
     timeline: CrmHttpApplication["timeline"], contacts?: CrmContactService, contactPoints?: CrmContactPointService, attachments?: CrmAttachmentRuntime,
     customerAccess?: CrmCustomerAccessService, opportunities?: CrmOpportunityService, manualActivities?: CrmManualActivityService,
-    customerTasks?: CrmCustomerTaskService, customerHistory?: CrmCustomerHistoryService, reminderInbox?: CrmHttpApplication["reminderInbox"]): DynamicModule {
+    customerTasks?: CrmCustomerTaskService, customerHistory?: CrmCustomerHistoryService, reminderInbox?: CrmHttpApplication["reminderInbox"],
+    customerHandoff?: CrmCustomerHandoffService): DynamicModule {
     return { module: CrmHttpModule, controllers: [CrmController], providers: [
       { provide: CrmSettingsService, useValue: service }, { provide: principalToken, useValue: principals },
       { provide: CrmCustomerService, useValue: customers }, { provide: CrmTimelineService, useValue: timeline },
@@ -551,7 +582,8 @@ export class CrmHttpModule {
       { provide: CrmOpportunityService, useValue: opportunities ?? null },
       { provide: CrmManualActivityService, useValue: manualActivities ?? null },
       { provide: CrmCustomerTaskService, useValue: customerTasks ?? null },
-      { provide: CrmCustomerHistoryService, useValue: customerHistory ?? null }, { provide: reminderInboxToken, useValue: reminderInbox ?? null }
+      { provide: CrmCustomerHistoryService, useValue: customerHistory ?? null }, { provide: reminderInboxToken, useValue: reminderInbox ?? null },
+      { provide: CrmCustomerHandoffService, useValue: customerHandoff ?? null }
     ] };
   }
   static registerFactory(options: { imports?: ModuleMetadata["imports"] } & Pick<FactoryProvider<CrmHttpApplication>, "inject" | "useFactory">): DynamicModule {
@@ -567,6 +599,7 @@ export class CrmHttpModule {
       { provide: CrmManualActivityService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.manualActivities ?? null },
       { provide: CrmCustomerTaskService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.customerTasks ?? null },
       { provide: CrmCustomerHistoryService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.customerHistory ?? null },
+      { provide: CrmCustomerHandoffService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.customerHandoff ?? null },
       { provide: reminderInboxToken, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.reminderInbox ?? null },
       { provide: CrmTimelineService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.timeline },
       { provide: principalToken, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.principals }

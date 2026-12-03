@@ -12,7 +12,7 @@ const categories = { customer: ["客户", "Customer"], activity: ["活动", "Act
 const actions = { created: ["创建", "Created"], corrected: ["修正", "Corrected"], revoked: ["撤销", "Revoked"],
   rescheduled: ["改期", "Rescheduled"], completed: ["完成", "Completed"], cancelled: ["取消", "Cancelled"],
   moved: ["阶段调整", "Stage changed"], migrated: ["流程迁移", "Pipeline migrated"], reopened: ["重新打开", "Reopened"],
-  won: ["赢单", "Won"], lost: ["失单", "Lost"] } as const;
+  won: ["赢单", "Won"], lost: ["失单", "Lost"], transferred: ["交接", "Transferred"] } as const;
 const permissions = [{ resource: "customer", action: "read" }];
 
 function History() {

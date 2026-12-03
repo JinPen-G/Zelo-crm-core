@@ -10,7 +10,8 @@ import type { CorePrincipal } from "@rental-os/core-contracts";
 import { readCrmFrozenAttachment, type CrmFileAssetReader } from "./attachment-runtime";
 import { CrmContactPointSchema } from "./contact-point-contracts";
 import { MysqlCrmOpportunityTasks } from "./opportunity-task-mysql";
-import { MysqlCrmCustomerRepository } from "./customer-mysql";
+import { crmOpportunityCustomerPredicate, lockCrmOpportunityCustomer, readCrmOpportunityCustomerProjection,
+  type CrmOpportunityCustomerProjection } from "./opportunity-customer-access";
 import { createMysqlCrmRepository } from "./mysql";
 import { CrmOpportunityRecordSchema, CrmOpportunityStageEventSchema, CrmOpportunityReceiptSchema, CrmOpportunityCloseRecordSchema,
   CrmOpportunityStakeholderSchema, type CrmOpportunityStakeholder,
@@ -31,11 +32,14 @@ function decodeOpportunity(row: ValueRow, ownerId: string, customerId: string) {
 const stakeholderKey = (contactId: string | null) => contactId === null ? "customer" : `contact:${contactId}`;
 
 class MysqlOpportunityUnit implements CrmOpportunityUnit {
+  private projection?: CrmOpportunityCustomerProjection;
   constructor(private readonly tx: PlatformCoreTransaction, private readonly tenantId: string, private readonly customer: CrmCustomer,
     private readonly ownerId: string, readonly fields: CrmOpportunityFieldAccess,
     private readonly audit: (receipt: CrmStoredOpportunityReceipt) => Promise<void>) {}
 
   private get customerId() { return this.customer.id; }
+  get canCreate() { return this.customer.ownerId === this.ownerId; }
+  get relationshipScope(): "customer" | "opportunity" { return this.canCreate ? "customer" : "opportunity"; }
 
   private settingsStore() {
     return createMysqlCrmRepository(this.tx, this.tenantId, async () => { throw Error("Opportunity cannot write settings"); });
@@ -64,13 +68,17 @@ class MysqlOpportunityUnit implements CrmOpportunityUnit {
       SELECT id,revision,pipeline_version AS pipelineVersion,value FROM crm_opportunities
       WHERE tenant_id=${this.tenantId} AND customer_id=${this.customerId} AND owner_id=${this.ownerId}
       AND id=${id} FOR UPDATE`;
-    return rows[0] ? this.decode(rows[0]) : undefined;
+    if (!rows[0]) return;
+    this.projection = await readCrmOpportunityCustomerProjection(this.tx, this.tenantId, this.ownerId, this.customer, id);
+    return this.decode(rows[0]);
   }
   async list(after: string | undefined, limit: number) {
     const rows = await this.tx.$queryRaw<ValueRow[]>(sql`
-      SELECT id,revision,pipeline_version AS pipelineVersion,value FROM crm_opportunities
-      WHERE tenant_id=${this.tenantId} AND customer_id=${this.customerId} AND owner_id=${this.ownerId}
-      ${after !== undefined ? sql`AND id>${after}` : empty} ORDER BY id LIMIT ${limit}`);
+      SELECT o.id,o.revision,o.pipeline_version AS pipelineVersion,o.value FROM crm_opportunities o
+      JOIN crm_customers c ON c.tenant_id=o.tenant_id AND c.id=o.customer_id
+      WHERE o.tenant_id=${this.tenantId} AND o.customer_id=${this.customerId} AND o.owner_id=${this.ownerId}
+      AND ${crmOpportunityCustomerPredicate(this.ownerId, this.customer.ownerId !== this.ownerId)}
+      ${after !== undefined ? sql`AND o.id>${after}` : empty} ORDER BY o.id LIMIT ${limit}`);
     return rows.map(row => this.decode(row));
   }
   async timeline(id: string, before: number | undefined, limit: number) {
@@ -84,6 +92,7 @@ class MysqlOpportunityUnit implements CrmOpportunityUnit {
     });
   }
   async insert(record: CrmOpportunityRecord) {
+    if (this.customer.ownerId !== this.ownerId) throw new CrmError("denied", "商机投影不允许为他人客户新建商机");
     const value = CrmOpportunityRecordSchema.parse(record);
     this.validate(value);
     const written = await this.tx.$executeRaw`INSERT INTO crm_opportunities (tenant_id,id,customer_id,owner_id,pipeline_version,revision,value)
@@ -132,6 +141,7 @@ class MysqlOpportunityUnit implements CrmOpportunityUnit {
     return rows.map(row => this.closeValue(opportunityId, row));
   }
   async stakeholders(id: string) {
+    this.projection = await readCrmOpportunityCustomerProjection(this.tx, this.tenantId, this.ownerId, this.customer, id);
     const rows = await this.tx.$queryRaw<Array<{ relationKey: string; value: unknown }>>`
       SELECT relation_key AS relationKey,value FROM crm_opportunity_stakeholders
       WHERE tenant_id=${this.tenantId} AND opportunity_id=${id} ORDER BY relation_key LIMIT 51`;
@@ -140,11 +150,16 @@ class MysqlOpportunityUnit implements CrmOpportunityUnit {
       const entry = CrmOpportunityStakeholderSchema.parse(json(row.value));
       if (row.relationKey !== stakeholderKey(entry.contactId)) throw new CrmError("state_conflict", "商机参与人关系不一致");
       return entry;
-    });
+    }).filter(entry => !this.projection || (entry.contactId === null ? this.projection.personal : this.projection.contacts.some(row => row.id === entry.contactId)))
+      .map(entry => this.projection ? { ...entry, pointIds: entry.pointIds.filter(id => this.projection!.points.some(row => row.id === id && row.contactId === entry.contactId)) } : entry);
   }
   async stakeholderReferences(entries: CrmOpportunityStakeholder[]) {
     const contactIds = [...new Set(entries.flatMap(entry => entry.contactId === null ? [] : [entry.contactId]))];
     const pointIds = [...new Set(entries.flatMap(entry => entry.pointIds))];
+    if (this.projection && (entries.some(entry => entry.contactId === null && !this.projection!.personal)
+      || contactIds.some(id => !this.projection!.contacts.some(row => row.id === id))
+      || pointIds.some(id => !this.projection!.points.some(row => row.id === id))))
+      throw new CrmError("denied", "此商机仅可使用已授权的业务联系人和指定联系点");
     // 原客户行已锁住，联系人变更和联系点停用沿同一把客户锁。
     const contacts = contactIds.length ? await this.tx.$queryRaw<Array<{ id: string; active: boolean | number | bigint; value: unknown }>>(sql`
       SELECT id,active,value FROM crm_contact_relations WHERE tenant_id=${this.tenantId} AND customer_id=${this.customerId}
@@ -152,16 +167,16 @@ class MysqlOpportunityUnit implements CrmOpportunityUnit {
     const points = pointIds.length ? await this.tx.$queryRaw<Array<{ id: string; contactId: string | null; active: boolean | number | bigint; value: unknown }>>(sql`
       SELECT id,contact_id AS contactId,active,value FROM crm_contact_points WHERE tenant_id=${this.tenantId} AND customer_id=${this.customerId}
       AND id IN (${join(pointIds)})`) : [];
-    return { customer: this.customer, contacts: new Map(contacts.map(row => {
+    return { customer: this.customer, contacts: new Map(contacts.flatMap(row => {
       const value = CrmContactSchema.parse(json(row.value));
       if (value.id !== row.id || value.customerId !== this.customerId || Boolean(row.active) !== !value.endedAt)
         throw new CrmError("state_conflict", "联系人关系不一致");
-      return [row.id, value];
-    })), points: new Map(points.map(row => {
+      return this.projection && !this.projection.contacts.some(entry => entry.id === row.id && entry.revision === value.revision) ? [] : [[row.id, value] as const];
+    })), points: new Map(points.flatMap(row => {
       const value = CrmContactPointSchema.parse(json(row.value));
       if (value.id !== row.id || value.customerId !== this.customerId || (value.contactId ?? null) !== row.contactId
         || Boolean(row.active) !== !value.retiredAt) throw new CrmError("state_conflict", "联系点关系不一致");
-      return [row.id, value];
+      return this.projection && !this.projection.points.some(entry => entry.id === row.id && entry.revision === value.revision) ? [] : [[row.id, value] as const];
     })) };
   }
   async saveStakeholder(id: string, input: CrmOpportunityStakeholder) {
@@ -205,21 +220,21 @@ class MysqlOpportunityUnit implements CrmOpportunityUnit {
 }
 
 export async function lockCrmOpportunityParent<Tx extends PlatformCoreTransaction>(
-  tx: Tx, tenantId: string, ownerId: string, opportunityId: string, mutation: boolean
+  tx: Tx, tenantId: string, ownerId: string, opportunityId: string, mutation: boolean, projectionAvailable = false
 ) {
   const parents = await tx.$queryRaw<Array<{ customerId: string }>>`SELECT customer_id AS customerId
     FROM crm_opportunities WHERE tenant_id=${tenantId} AND owner_id=${ownerId} AND id=${opportunityId}`;
   if (!parents[0]) throw new CrmError("not_found", "商机不可访问");
   const customerId = CrmIdSchema.parse(parents[0].customerId);
   // 客户和商机的锁顺序与关闭命令一致，避免与冻结依据或转交相互越权。
-  const customer = await new MysqlCrmCustomerRepository(tx, tenantId, async () => { throw Error("Cannot write customer"); })
-    .customer(customerId, ownerId);
+  const customer = await lockCrmOpportunityCustomer(tx, tenantId, ownerId, customerId, projectionAvailable);
   if (!customer || customer.id !== customerId || (mutation && customer.archived))
     throw new CrmError("not_found", "客户不可访问或当前状态不允许此操作");
   const rows = await tx.$queryRaw<ValueRow[]>`SELECT id,revision,pipeline_version AS pipelineVersion,value FROM crm_opportunities
     WHERE tenant_id=${tenantId} AND customer_id=${customerId} AND owner_id=${ownerId} AND id=${opportunityId} FOR UPDATE`;
   if (!rows[0] || decodeOpportunity(rows[0], ownerId, customerId).id !== opportunityId)
     throw new CrmError("not_found", "商机不可访问");
+  await readCrmOpportunityCustomerProjection(tx, tenantId, ownerId, customer, opportunityId);
   return customer;
 }
 
@@ -238,8 +253,9 @@ export function createMysqlCrmOpportunityExecution<Tx extends PlatformCoreTransa
     const { lease, fields } = await authorize(tx, request);
     const store = createMysqlCrmRepository(tx, lease.tenantId, async () => { throw Error("Board cannot write settings"); });
     const ownOpen = sql`FROM crm_opportunities o INNER JOIN crm_customers c
-      ON c.tenant_id=o.tenant_id AND c.id=o.customer_id AND c.owner_id=o.owner_id
+      ON c.tenant_id=o.tenant_id AND c.id=o.customer_id
       WHERE o.tenant_id=${lease.tenantId} AND o.owner_id=${lease.userId} AND c.archived=FALSE
+      AND ${crmOpportunityCustomerPredicate(lease.userId, lease.opportunityProjections === true)}
       AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(o.value,'$.status')),'open')='open'`;
     const result = await work({
       fields, pipeline: version => store.pipeline(version),
@@ -274,11 +290,12 @@ export function createMysqlCrmOpportunityExecution<Tx extends PlatformCoreTransa
     if (request.opportunityLifecycle === "migrate") {
       await createMysqlCrmRepository(tx, lease.tenantId, async () => { throw Error("Opportunity cannot write settings"); }).lockSettings();
     }
-    const customer = await new MysqlCrmCustomerRepository(tx, lease.tenantId, async () => { throw Error("Opportunity cannot write customer"); })
-      .customer(customerId, lease.userId);
-    if (!customer || customer.id !== customerId || customer.ownerId !== lease.userId)
+    const customer = await lockCrmOpportunityCustomer(tx, lease.tenantId, lease.userId, customerId, lease.opportunityProjections === true);
+    if (!customer || customer.id !== customerId)
       throw new CrmError("not_found", "客户不在当前可操作的商机范围");
     if (customer.archived && (request.mutation || request.opportunityLifecycle === "migration-preview")) throw new CrmError("state_conflict", "已归档客户不能修改商机");
+    if (customer.ownerId !== lease.userId && request.action === "create" && request.opportunityLifecycle !== "task-create")
+      throw new CrmError("denied", "此范围只允许维护保留的商机，不能新建客户商机");
     const unit = new MysqlOpportunityUnit(tx, lease.tenantId, customer, lease.userId, fields,
       ({ actorId, receipt, fingerprint, auditTask }) => input.audit.recordCoreBusinessReceipt(tx, {
         tenantId: lease.tenantId, userId: actorId, coreId: CRM_CORE_ID, targetType: auditTask ? "crm-task" : "crm-opportunity", targetId: auditTask?.id ?? receipt.opportunityId,

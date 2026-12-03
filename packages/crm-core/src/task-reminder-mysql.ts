@@ -9,6 +9,7 @@ import { CrmIdSchema, CrmMemberIdSchema, CrmRevisionSchema } from "./contract-va
 import { CrmCustomerTaskSchema } from "./customer-task-contracts";
 import { MysqlCrmCustomerRepository } from "./customer-mysql";
 import { lockCrmOpportunityParent } from "./opportunity-mysql";
+import { crmOpportunityCustomerPredicate } from "./opportunity-customer-access";
 import { MysqlCrmOpportunityTasks } from "./opportunity-task-mysql";
 import { resolveCrmTaskReminderTime } from "./task-reminder-schedule";
 import { CrmTaskReminderQuerySchema, CrmTaskReminderSchema, CrmTaskReminderPageSchema, CrmTaskScheduleContextSchema,
@@ -20,7 +21,7 @@ type Kind = CrmReminderTaskKind;
 type Key = CrmReminderTaskKey;
 type Candidate = Key & { recipientId: string; revision: number };
 type ScanRow = Omit<Candidate, "revision"> & { revision: bigint | number };
-type WriteLease = { revalidate(): Promise<void> };
+type WriteLease = { opportunityProjections?: boolean; revalidate(): Promise<void> };
 
 export function createMysqlCrmTaskReminderGeneration<Tx extends PlatformCoreTransaction>(input: {
   database: Pick<CoreHostSqlTransaction, "$queryRaw"> & CoreHostSqlClient<Tx>;
@@ -53,7 +54,7 @@ export function createMysqlCrmTaskReminderGeneration<Tx extends PlatformCoreTran
         const { tenantId, parentId, taskId, recipientId, revision } = candidate;
         const lease = await input.authorize(tx, { tenantId, userId: recipientId }, kind);
         if (!lease) return false;
-        const task = await currentTask(tx, kind, candidate);
+        const task = await currentTask(tx, kind, candidate, lease.opportunityProjections === true);
         if (!task || task.state !== "pending" || task.revision !== revision) return false;
         const scheduledAt = new Date(resolveCrmTaskReminderTime(task.dueAt, task.remindAt));
         if (scheduledAt > asOf) return false;
@@ -73,11 +74,11 @@ export function createMysqlCrmTaskReminderGeneration<Tx extends PlatformCoreTran
   };
 }
 
-async function currentTask<Tx extends PlatformCoreTransaction>(tx: Tx, kind: Kind, key: Candidate) {
+async function currentTask<Tx extends PlatformCoreTransaction>(tx: Tx, kind: Kind, key: Candidate, projectionAvailable: boolean) {
   const { tenantId, recipientId, parentId, taskId } = key;
   if (kind === "opportunity") {
     try {
-      const customer = await lockCrmOpportunityParent(tx, tenantId, recipientId, parentId, true);
+      const customer = await lockCrmOpportunityParent(tx, tenantId, recipientId, parentId, true, projectionAvailable);
       return await new MysqlCrmOpportunityTasks(tx, tenantId, customer.id, recipientId).read(parentId, taskId);
     } catch (error) {
       if (error instanceof CrmError && (error.code === "not_found" || error.code === "denied")) return;
@@ -102,7 +103,7 @@ async function currentTask<Tx extends PlatformCoreTransaction>(tx: Tx, kind: Kin
 
 type InboxRow = Omit<CrmTaskReminder, "scheduledAt" | "generatedAt" | "readAt"> &
   { scheduledAt: Date; generatedAt: Date; readAt: Date | null };
-type InboxLease = WriteLease & { tenantId: string; userId: string; opportunity: boolean };
+type InboxLease = WriteLease & { tenantId: string; userId: string; opportunity: boolean; opportunityProjections?: boolean };
 
 export function createMysqlCrmTaskReminderInbox<Tx extends CoreHostSqlTransaction>(input: {
   database: CoreHostSqlClient<Tx>; workerConfigured: boolean;
@@ -135,7 +136,9 @@ export function createMysqlCrmTaskReminderInbox<Tx extends CoreHostSqlTransactio
         AND r.recipient_id=JSON_UNQUOTE(JSON_EXTRACT(ot.value,'$.assigneeId'))
       LEFT JOIN crm_opportunities o ON o.tenant_id=ot.tenant_id AND o.id=ot.opportunity_id AND o.owner_id=r.recipient_id
       JOIN crm_customers c ON c.tenant_id=r.tenant_id AND c.id=COALESCE(ct.customer_id,o.customer_id)
-      WHERE r.tenant_id=${lease.tenantId} AND r.recipient_id=${lease.userId} AND c.owner_id=${lease.userId} AND c.archived=FALSE
+      WHERE r.tenant_id=${lease.tenantId} AND r.recipient_id=${lease.userId} AND c.archived=FALSE
+        AND ((r.task_kind='customer' AND c.owner_id=${lease.userId}) OR (r.task_kind='opportunity'
+          AND ${crmOpportunityCustomerPredicate(lease.userId, lease.opportunityProjections === true)}))
         AND ((${state}='pending' AND ${revision}=r.schedule_revision)
           OR (${state} IN ('completed','cancelled') AND ${revision}=r.schedule_revision+1))
         ${id ? sql`AND r.id=${id}` : empty}

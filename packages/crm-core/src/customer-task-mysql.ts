@@ -15,7 +15,7 @@ class MysqlCrmCustomerTasks implements CrmCustomerTaskUnit {
     private readonly customerId: string, private readonly userId: string, private readonly audit: (value: CrmOriginalCustomerTask) => Promise<void>) {}
   private checked(input: unknown) {
     const task = CrmCustomerTaskSchema.parse(json(input));
-    if (task.customerId !== this.customerId || task.assigneeId !== this.userId)
+    if (task.customerId !== this.customerId || task.state === "pending" && task.assigneeId !== this.userId)
       throw new CrmError("denied", "待办不属于当前获权客户和处理人");
     if ((task.state === "pending") === Boolean(task.resolution))
       throw new CrmError("state_conflict", "待办状态与处置依据不一致");
@@ -31,7 +31,7 @@ class MysqlCrmCustomerTasks implements CrmCustomerTaskUnit {
   async list(query: CrmCustomerTaskQuery, limit: number) {
     const cursor = query.after;
     const rows = await this.tx.$queryRaw<TaskRow[]>(sql`SELECT id,assignee_id AS assigneeId,state,revision,due_at AS dueAt,value
-      FROM crm_customer_tasks WHERE tenant_id=${this.tenantId} AND customer_id=${this.customerId} AND assignee_id=${this.userId}
+      FROM crm_customer_tasks WHERE tenant_id=${this.tenantId} AND customer_id=${this.customerId} AND (state<>'pending' OR assignee_id=${this.userId})
       ${query.state === "all" ? empty : sql`AND state=${query.state}`}
       ${query.dueBefore ? sql`AND due_at<${new Date(query.dueBefore)}` : empty}
       ${cursor ? sql`AND (due_at>${new Date(cursor.dueAt)} OR (due_at=${new Date(cursor.dueAt)} AND id>${cursor.id}))` : empty}
@@ -48,7 +48,7 @@ class MysqlCrmCustomerTasks implements CrmCustomerTaskUnit {
   async read(id: string) {
     const rows = await this.tx.$queryRaw<TaskRow[]>`SELECT id,assignee_id AS assigneeId,state,revision,due_at AS dueAt,value
       FROM crm_customer_tasks WHERE tenant_id=${this.tenantId} AND customer_id=${this.customerId}
-      AND assignee_id=${this.userId} AND id=${id} FOR UPDATE`;
+      AND (state<>'pending' OR assignee_id=${this.userId}) AND id=${id} FOR UPDATE`;
     return rows[0] ? this.decode(rows[0]) : undefined;
   }
   async history(id: string, before: number | undefined, limit: number) {

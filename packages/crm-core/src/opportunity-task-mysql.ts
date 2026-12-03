@@ -13,7 +13,7 @@ export class MysqlCrmOpportunityTasks implements CrmOpportunityTasksUnit {
 
   private checked(input: unknown, opportunityId: string) {
     const task = CrmOpportunityTaskSchema.parse(input);
-    if (task.opportunityId !== opportunityId || task.customerId !== this.customerId || task.assigneeId !== this.userId)
+    if (task.opportunityId !== opportunityId || task.customerId !== this.customerId || task.state === "pending" && task.assigneeId !== this.userId)
       throw new CrmError("denied", "待办不属于当前获权商机或处理人");
     if ((task.state === "pending") === Boolean(task.resolution))
       throw new CrmError("state_conflict", "待办状态与处置依据不一致");

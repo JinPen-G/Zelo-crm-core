@@ -9,6 +9,7 @@ import { CRM_CONTACT_POINT_PERMISSIONS } from "./contact-point-contracts";
 import { CRM_ATTACHMENT_PERMISSIONS } from "./attachment-contracts";
 import { CRM_MANUAL_ACTIVITY_PERMISSIONS } from "./manual-activity-contracts";
 import { CRM_CUSTOMER_TASK_PERMISSIONS } from "./customer-task-contracts";
+import { CRM_CUSTOMER_HANDOFF_PERMISSIONS } from "./customer-handoff-contracts";
 import { CRM_TIMELINE_PERMISSIONS } from "./timeline-contracts";
 // 前九项保留原身份；后续尚未安装的候选采用固定宽度序号，保证 Prisma 目录顺序与声明顺序一致。
 export const CRM_MIGRATIONS = [
@@ -30,11 +31,13 @@ export const CRM_MIGRATIONS = [
   { id: "crm.w0016-opportunity-tasks", file: "migrations/016-opportunity-tasks.sql", sha256: "7171be31bdf22e8e2600bf7930ed41523583fb59f1746881e83d6183fdbe84af" },
   { id: "crm.w0017-manual-activities", file: "migrations/017-manual-activities.sql", sha256: "adc1ddfc0c2707069c5dfa3ca6029910d5cd1de0189d9322f9a29cf24bd4f7c2" },
   { id: "crm.w0018-customer-tasks", file: "migrations/018-customer-tasks.sql", sha256: "b547c25a4539ac2e2d349ff4517b2180c2d160e0a44b03ed7e0a7499d18d956e" },
-  { id: "crm.w0019-task-reminders", file: "migrations/019-task-reminders.sql", sha256: "5baaaf534748585c6733af5267322e282e7e0635c0376c609654810704e4dfb5" }
+  { id: "crm.w0019-task-reminders", file: "migrations/019-task-reminders.sql", sha256: "5baaaf534748585c6733af5267322e282e7e0635c0376c609654810704e4dfb5" },
+  { id: "crm.w0020-customer-handoffs", file: "migrations/020-customer-handoffs.sql", sha256: "fd1951f87e860523de3df069d812de8da2b50d95b0b4dcf9a322acb29f95afc9" }
 ];
 const modules = ["contracts", "contract-values", "ports", "service", "server", "manifest", "http", "nest", "openapi", "mysql", "platform-host", "package", "metadata",
   "customer-contracts", "customer-ports", "customer-service", "customer-http", "customer-platform", "customer-mysql",
   "customer-access-contracts", "customer-access-service", "customer-access-http",
+  "customer-handoff-contracts", "customer-handoff-service", "customer-handoff-mysql", "customer-handoff-http", "opportunity-customer-access",
   "opportunity-contracts", "opportunity-task-contracts", "opportunity-task-mysql", "opportunity-service", "opportunity-mysql", "opportunity-http",
   "contact-contracts", "contact-service", "contact-http", "contact-mysql",
   "contact-point-contracts", "contact-point-service", "contact-point-http", "contact-point-mysql",
@@ -53,11 +56,12 @@ export function createCrmManifest(source: CoreManifest["source"]): CoreManifest 
     entries: { server: "dist/index.js", admin: "admin/index.tsx", openapi: "openapi.json" },
     permissions: [{ resource: "settings", action: "manage", name: "管理 CRM 业务配置" }, ...CRM_CUSTOMER_PERMISSIONS,
       ...CRM_CUSTOMER_ACCESS_PERMISSIONS, ...CRM_CONTACT_PERMISSIONS, ...CRM_CONTACT_POINT_PERMISSIONS,
-      ...CRM_ATTACHMENT_PERMISSIONS, ...CRM_TIMELINE_PERMISSIONS, ...CRM_MANUAL_ACTIVITY_PERMISSIONS, ...CRM_CUSTOMER_TASK_PERMISSIONS, ...CRM_OPPORTUNITY_PERMISSIONS],
+      ...CRM_ATTACHMENT_PERMISSIONS, ...CRM_TIMELINE_PERMISSIONS, ...CRM_MANUAL_ACTIVITY_PERMISSIONS, ...CRM_CUSTOMER_TASK_PERMISSIONS,
+      ...CRM_CUSTOMER_HANDOFF_PERMISSIONS, ...CRM_OPPORTUNITY_PERMISSIONS],
     scope: { kind: "tenant" },
     data: { version: CRM_DATA_VERSION, readable: CRM_DATA_READABLE, migrations: CRM_MIGRATIONS },
     requires: [],
-    assets: ["package.json", "admin/customers.tsx", "admin/customer-access.tsx", "admin/contacts.tsx", "admin/contact-points.tsx",
+    assets: ["package.json", "admin/customers.tsx", "admin/customer-access.tsx", "admin/customer-handoff.tsx", "admin/contacts.tsx", "admin/contact-points.tsx",
       "admin/timeline.tsx", "admin/customer-history.tsx", "admin/manual-activities.tsx", "admin/customer-tasks.tsx",
       "admin/task-reminders.tsx", "admin/task-schedule-time.ts", "admin/activity-attachments.tsx",
       "admin/pipeline-settings.tsx", "admin/opportunities.tsx", "admin/opportunity-resolution.tsx", "admin/opportunity-evidence.tsx", "admin/opportunity-tasks.tsx", "admin/opportunity-migration.tsx", "admin/opportunity-stakeholders.tsx", "admin/opportunity-board.tsx", "admin/opportunity-board.css", ...modules.map(name => `dist/${name}.js`),

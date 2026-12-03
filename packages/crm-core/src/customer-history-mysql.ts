@@ -13,10 +13,12 @@ import { CrmActivitySchema, CrmFollowUpTaskSchema, type CrmServiceSource } from 
 import { CrmCustomerHistoryEntrySchema, type CrmCustomerHistoryEntry, type CrmCustomerHistoryQuery,
   type CrmHistoryCategory, type CrmHistoryCursor } from "./customer-history-contracts";
 import type { CrmCustomerHistoryExecution } from "./customer-history-service";
+import { CrmCustomerHandoffReceiptSchema } from "./customer-handoff-contracts";
 
 type Row = { kind: string; eventKey: string; at: string; recordedAt: string; recordId: string; revision: number | bigint;
   subjectType: "customer" | "opportunity"; subjectId: string; value: unknown; context: unknown };
-type Lease = { tenantId: string; userId: string; categories: CrmHistoryCategory[]; serviceHistoryAvailable: boolean; revalidate(): Promise<void> };
+type Lease = { tenantId: string; userId: string; categories: CrmHistoryCategory[]; serviceHistoryAvailable: boolean;
+  opportunityProjections?: boolean; revalidate(): Promise<void> };
 const json = (value: unknown) => typeof value === "string" ? JSON.parse(value) : value;
 
 /** 各分支在排序之前限定租户、当前主关联负责人、动作权限及任务接收人。 */
@@ -27,6 +29,11 @@ function branches(tenantId: string, userId: string, customerId: string, lease: L
     JSON_UNQUOTE(JSON_EXTRACT(c.value,'$.createdAt')),JSON_UNQUOTE(JSON_EXTRACT(c.value,'$.createdAt')),
     c.id,1,'customer',c.id,c.value,NULL
     FROM crm_customers c WHERE c.tenant_id=${tenantId} AND c.id=${customerId} AND c.owner_id=${userId}`);
+  if (allowed("customer") && lease.opportunityProjections) selections.push(sql`SELECT 'customer_handoff',
+    CONCAT('customer_handoff:',h.operation_id,':',LPAD(JSON_UNQUOTE(JSON_EXTRACT(h.result,'$.revision')),16,'0')),
+    JSON_UNQUOTE(JSON_EXTRACT(h.result,'$.at')),JSON_UNQUOTE(JSON_EXTRACT(h.result,'$.at')),
+    h.customer_id,JSON_UNQUOTE(JSON_EXTRACT(h.result,'$.revision')),'customer',h.customer_id,h.result,NULL
+    FROM crm_customer_handoff_operations h WHERE h.tenant_id=${tenantId} AND h.customer_id=${customerId}`);
   if (allowed("activity")) selections.push(sql`SELECT 'manual',CONCAT('manual:',a.id,':',LPAD(v.revision,16,'0')),
     CASE WHEN JSON_UNQUOTE(JSON_EXTRACT(v.value,'$.action'))='created'
       THEN JSON_UNQUOTE(JSON_EXTRACT(v.value,'$.activity.occurredAt')) ELSE JSON_UNQUOTE(JSON_EXTRACT(v.value,'$.at')) END,
@@ -87,6 +94,10 @@ function project(row: Row, customerId: string, tenantId: string): { entry: CrmCu
   if (row.kind === "customer") {
     const customer = CrmCustomerSchema.parse(json(row.value)); check(customer.id, 1);
     fields = { category: "customer", action: "created" };
+  } else if (row.kind === "customer_handoff") {
+    const receipt = CrmCustomerHandoffReceiptSchema.parse(json(row.value)); check(receipt.customerId, receipt.revision);
+    if (receipt.customerId !== customerId || receipt.at !== row.at) throw new CrmError("state_conflict", "客户交接事实不一致");
+    fields = { category: "customer", action: "transferred" };
   } else if (row.kind === "manual") {
     const version = CrmManualActivityVersionSchema.parse(json(row.value)); check(version.activity.id, version.activity.revision);
     if (version.activity.scope.objectType !== row.subjectType || version.activity.scope.objectId !== row.subjectId)

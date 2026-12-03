@@ -105,9 +105,9 @@ class MysqlCrmManualActivities implements CrmManualActivityUnit {
 }
 
 async function lockActivityScope<Tx extends PlatformCoreTransaction>(tx: Tx, tenantId: string, userId: string,
-  scope: CrmManualActivityScope, mutation: boolean, includeArchived: boolean) {
+  scope: CrmManualActivityScope, mutation: boolean, includeArchived: boolean, projectionAvailable = false) {
   const customer = scope.objectType === "opportunity"
-    ? await lockCrmOpportunityParent(tx, tenantId, userId, scope.objectId, mutation)
+    ? await lockCrmOpportunityParent(tx, tenantId, userId, scope.objectId, mutation, projectionAvailable)
     : await new MysqlCrmCustomerRepository(tx, tenantId, async () => { throw Error("Activity cannot write customer"); })
         .customer(scope.objectId, userId);
   if (!customer || (scope.objectType === "customer" && customer.id !== scope.objectId)
@@ -117,7 +117,7 @@ async function lockActivityScope<Tx extends PlatformCoreTransaction>(tx: Tx, ten
 
 /** 只用活动编号定位候选主关联。沿原写入锁顺序锁客户、商机、活动并再次核关联。 */
 export async function lockCrmManualActivityAttachment<Tx extends PlatformCoreTransaction>(tx: Tx, input: {
-  tenantId: string; userId: string; activityId: string; mutation: boolean; opportunityReadable: boolean;
+  tenantId: string; userId: string; activityId: string; mutation: boolean; opportunityReadable: boolean; opportunityProjections?: boolean;
 }) {
   const { tenantId, userId, mutation, opportunityReadable } = input, activityId = CrmIdSchema.parse(input.activityId);
   const [row] = await tx.$queryRaw<Array<{ objectType: string; objectId: string }>>`
@@ -127,7 +127,7 @@ export async function lockCrmManualActivityAttachment<Tx extends PlatformCoreTra
   const scope = CrmManualActivityScopeSchema.parse(row);
   if (scope.objectType === "opportunity" && !opportunityReadable)
     throw new CrmError("not_found", "当前活动不可访问");
-  await lockActivityScope(tx, tenantId, userId, scope, mutation, true);
+  await lockActivityScope(tx, tenantId, userId, scope, mutation, true, input.opportunityProjections === true);
   const store = new MysqlCrmManualActivities(tx, tenantId, scope, async () => { throw Error("Attachment cannot write activity"); });
   const activity = await store.read(activityId);
   if (!activity || (activity.revoked && mutation)) throw new CrmError("not_found", "当前状态不允许此活动附件操作");
@@ -136,13 +136,13 @@ export async function lockCrmManualActivityAttachment<Tx extends PlatformCoreTra
 
 export function createMysqlCrmManualActivityExecution<Tx extends PlatformCoreTransaction>(input: {
   database: CoreHostSqlClient<Tx>; audit: PlatformCoreBusinessAudit<Tx>;
-  authorize(tx: Tx, request: CrmManualActivityRequest): Promise<{ tenantId: string; userId: string; revalidate(): Promise<void> }>;
+  authorize(tx: Tx, request: CrmManualActivityRequest): Promise<{ tenantId: string; userId: string; opportunityProjections?: boolean; revalidate(): Promise<void> }>;
 }): CrmManualActivityExecution {
   return { run: (request, work) => input.database.$transaction(async tx => {
     const lease = await input.authorize(tx, request), { scope, principal } = request;
     if (lease.userId !== principal.subjectId || lease.tenantId !== principal.tenantId)
       throw new CrmError("denied", "活动当前主体不一致");
-    await lockActivityScope(tx, lease.tenantId, lease.userId, scope, request.action !== "read", request.includeArchived === true);
+    await lockActivityScope(tx, lease.tenantId, lease.userId, scope, request.action !== "read", request.includeArchived === true, lease.opportunityProjections === true);
     const store = new MysqlCrmManualActivities(tx, lease.tenantId, scope, ({ actorId, receipt, fingerprint }) =>
       input.audit.recordCoreBusinessReceipt(tx, { tenantId: lease.tenantId, userId: actorId, coreId: CRM_CORE_ID,
         targetType: "crm-manual-activity", targetId: receipt.id, operationId: receipt.operationId, revision: receipt.revision,

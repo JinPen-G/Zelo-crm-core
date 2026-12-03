@@ -41,12 +41,15 @@ import { createMysqlCrmCustomerTaskExecution } from "./customer-task-mysql";
 import type { CollaborationObjectParticipant } from "@rental-os/core-contracts/collaboration";
 import { lockCrmServiceMember } from "./collaboration-services";
 import { createMysqlCrmTaskReminderGeneration, createMysqlCrmTaskReminderInbox } from "./task-reminder-mysql";
+import { CrmCustomerHandoffService } from "./customer-handoff-service";
+import { createMysqlCrmCustomerHandoffExecution } from "./customer-handoff-mysql";
 
 export interface CrmPlatformHost<Tx extends PlatformCoreTransaction> {
   opportunities: CrmOpportunityService;
   manualActivities: CrmManualActivityService;
   customerTasks: CrmCustomerTaskService;
   customerHistory: CrmCustomerHistoryService;
+  customerHandoff: CrmCustomerHandoffService;
   reminderGeneration: ReturnType<typeof createMysqlCrmTaskReminderGeneration<Tx>>;
   reminderInbox: ReturnType<typeof createMysqlCrmTaskReminderInbox<Tx>>;
   customerAccess: CrmCustomerAccessService;
@@ -97,7 +100,7 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
       };
       try {
         const original = await validate();
-        return { revalidate: async () => {
+        return { opportunityProjections: isCoreVersionSupported(original.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.19" }), revalidate: async () => {
           if (!sameBinding(original, await validate())) throw new CrmError("denied", "提醒生成期间 CRM 绑定变化");
         } };
       } catch (error) {
@@ -183,6 +186,10 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
     return configuration;
   }, { isolationLevel: "ReadCommitted" });
   const customerAuthority = createCrmCustomerAuthority({ principals, access, audit: input.audit });
+  const customerHandoff = new CrmCustomerHandoffService(createMysqlCrmCustomerHandoffExecution({
+    database: input.database, users: input.users, access, audit: input.audit,
+    authorize: (tx, request) => customerAuthority.authorize(tx, { ...request, action: "read", mutation: false, customerHandoff: true })
+  }));
   const manualActivities = new CrmManualActivityService(createMysqlCrmManualActivityExecution({ database: input.database, audit: input.audit,
     authorize: (tx, request) => customerAuthority.authorize(tx, {
       principal: request.principal, action: request.action, purpose: request.purpose, mutation: request.action !== "read"
@@ -248,19 +255,20 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
     })
   }));
   return { service: new CrmSettingsService(execution), customers, opportunities, manualActivities, customerTasks, customerHistory,
-    reminderGeneration, reminderInbox, customerAccess, contacts, contactPoints, timeline, collaborationObjects: timelineAuthority.objects,
+    reminderGeneration, reminderInbox, customerAccess, customerHandoff, contacts, contactPoints, timeline, collaborationObjects: timelineAuthority.objects,
     async authorizeAttachment(tx, principal, scope, action) {
       if (scope.objectType === "activity") {
         const lease = await customerAuthority.authorize(tx, { principal, action: "read", purpose: "business", mutation: false,
           activityAttachment: true }, "activity", ["crm:attachment:read", `crm:attachment:${action}`]);
         await lockCrmManualActivityAttachment(tx, { tenantId: lease.tenantId, userId: lease.userId, activityId: scope.objectId,
-          mutation: action === "upload" || action === "detach", opportunityReadable: lease.historyCategories?.includes("opportunity") === true });
+          mutation: action === "upload" || action === "detach", opportunityReadable: lease.historyCategories?.includes("opportunity") === true,
+          opportunityProjections: lease.opportunityProjections });
         return lease;
       }
       if (scope.objectType === "opportunity") {
         const lease = await customerAuthority.authorize(tx, { principal, action: "read", purpose: "business", mutation: false,
           opportunityLifecycle: "attachment-opportunity" }, "opportunity", ["crm:attachment:read", `crm:attachment:${action}`]);
-        await lockCrmOpportunityParent(tx, lease.tenantId, lease.userId, scope.objectId, action === "upload" || action === "detach");
+        await lockCrmOpportunityParent(tx, lease.tenantId, lease.userId, scope.objectId, action === "upload" || action === "detach", lease.opportunityProjections === true);
         return lease;
       }
       if (scope.objectType !== "customer") throw new CrmError("denied", "该业务对象尚未接入附件");

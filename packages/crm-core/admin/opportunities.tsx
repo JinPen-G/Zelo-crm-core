@@ -193,7 +193,7 @@ function Opportunities({ customerId, tenantId, userId, initialOpportunity, initi
     {journal.pending && <Alert type="warning" title="商机结果待核对" description={<Button disabled={busy} onClick={() => void reconcile()}>核对原操作</Button>} />}
     {error && <Alert type="error" title={error} />}
     {options.error && <Alert type="error" title="无法读取当前销售流程" />}
-    {createOptions && can("create") && <Button disabled={disabled || editing || list.isError} onClick={() => beginCreate(createOptions)}>新建商机</Button>}
+    {createOptions && createOptions.canCreate !== false && can("create") && <Button disabled={disabled || editing || list.isError} onClick={() => beginCreate(createOptions)}>新建商机</Button>}
     <QueryState loading={list.isPending} error={list.error} onRetry={async () => { await list.refetch(); }}>
       {list.data?.rows.length ? <ul>{list.data.rows.map(row => <li key={row.id}>
         <Button disabled={disabled || editing} onClick={() => select(row.id)}>{row.title}</Button>

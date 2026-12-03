@@ -63,6 +63,7 @@ export const ChangeCrmOpportunityStakeholderSchema = z.discriminatedUnion("actio
 ]);
 export const CrmOpportunityStakeholdersSchema = z.object({
   opportunityId: CrmIdSchema, revision: CrmRevisionSchema, customerKind: CrmPartyKindSchema, customerName: CrmCustomerNameSchema,
+  relationshipScope: z.enum(["customer", "opportunity"]).optional(),
   entries: z.array(CrmOpportunityStakeholderSchema.extend({
     displayName: CrmCustomerNameSchema.optional(), active: z.boolean(),
     points: z.array(z.discriminatedUnion("active", [
@@ -159,7 +160,8 @@ export const CrmOpportunityDetailSchema = z.object({
   today: CrmOpportunityDateSchema
 }).strict();
 export const CrmOpportunityCreateOptionsSchema = z.object({
-  pipeline: pipelineView, defaultCurrency: CrmCurrencySchema, fields: CrmOpportunityAccessFieldsSchema, today: CrmOpportunityDateSchema
+  pipeline: pipelineView, defaultCurrency: CrmCurrencySchema, fields: CrmOpportunityAccessFieldsSchema, today: CrmOpportunityDateSchema,
+  canCreate: z.boolean().optional()
 }).strict();
 export const CrmOpportunityReceiptSchema = z.object({
   opportunityId: CrmIdSchema, customerId: CrmIdSchema, operationId: CrmIdSchema, revision: CrmRevisionSchema,
