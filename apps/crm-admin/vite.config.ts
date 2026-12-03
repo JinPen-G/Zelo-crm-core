@@ -15,9 +15,10 @@ const { apiProxyTarget, loadViteEnvironment, publicEnvironmentDefinitions } = cr
 export default defineConfig(({ mode }) => {
   const collaboration = mode === "rental-collaboration";
   // 组合模式不读取环境文件，但必须使用显式进程目标；不能因offline空配置回落到另一台本地宿主。
-  const env = collaboration ? process.env : loadViteEnvironment(mode, fileURLToPath(new URL(".", import.meta.url)), loadEnv,
+  const processEnvironment = collaboration || process.env.CRM_PROCESS_ENV === "1";
+  const env = processEnvironment ? process.env : loadViteEnvironment(mode, fileURLToPath(new URL(".", import.meta.url)), loadEnv,
     { offline: mode === "ai-offline" });
-  if (collaboration && !env.API_PROXY_TARGET?.trim()) throw new Error("双Core开发/构建须显式提供 API_PROXY_TARGET，禁止回落到默认API端口");
+  if (processEnvironment && !env.API_PROXY_TARGET?.trim()) throw new Error("进程配置模式须显式提供 API_PROXY_TARGET，禁止回落到默认API端口");
   const lockFile = process.env.CORE_DEPLOYMENT_LOCK?.trim();
   if (!lockFile) throw new Error("CRM 后台构建须提供 CORE_DEPLOYMENT_LOCK，与 CRM API 使用同一固定标准包和部署锁");
   const lock = CoreDeploymentLockSchema.parse(JSON.parse(readFileSync(lockFile, "utf8")));

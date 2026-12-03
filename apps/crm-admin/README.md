@@ -19,6 +19,7 @@
 ```powershell
 $env:CORE_DEPLOYMENT_LOCK = 'C:\crm-host\prepared\core.deployment.lock.json'
 $env:API_PROXY_TARGET = 'http://127.0.0.1:3000'
+$env:CRM_PROCESS_ENV = '1'
 npm run build -w @rental-os/crm-admin
 npm run dev -w @rental-os/crm-admin
 ```
@@ -26,6 +27,8 @@ npm run dev -w @rental-os/crm-admin
 `CORE_DEPLOYMENT_LOCK` 为构建必填，不进入浏览器。`PORT` 默认 `5180`；`VITE_API_BASE_URL` 默认 `/api`；开发代理由 `API_PROXY_TARGET` 指向同一 CRM API。部署 Web 使用同源 API 或受控反向代理。环境加载复用[公共读取器](https://github.com/JinPen-G/Zelo/blob/bfaa1bfe752ec2e0f10ad4a0086251dae751d524/config/environment.cjs)的公开字段白名单，正常 dev/build 会读取项目环境文件；`ai-offline` 模式关闭此环境文件读取，但仍要求真实固定包和锁。
 
 `predev/prebuild/prelint` 会构建公共 Core 宿主依赖；`build` 还会生成 Web 产物。运行前应核对本应用 [package scripts](package.json)，这些命令不负责安装、迁移或启用生产功能。
+
+`CRM_PROCESS_ENV=1` 仅使用显式进程配置，不读取环境文件，并强制填写 `API_PROXY_TARGET`，适用于独占本地安装与部署。常规环境文件模式仍按上面的公共读取器办理。
 
 构建和开发沿 Vite 的 `runner` 配置加载器消费公共 `@rental-os/platform-admin/vite` TypeScript出口；原CJS环境读取器通过Node `createRequire`加载。开发服务器每次启动重新预构建实际浏览器使用的公共和CRM合同CJS出口，避免链接workspace被当作原生ESM，或同版本合同重建后仍读取旧预构建缓存。两者保持各自模块语义，无须改写公共SDK或补装构建依赖。
 

@@ -10,6 +10,7 @@ import { CRM_ATTACHMENT_PERMISSIONS } from "./attachment-contracts";
 import { CRM_MANUAL_ACTIVITY_PERMISSIONS } from "./manual-activity-contracts";
 import { CRM_CUSTOMER_TASK_PERMISSIONS } from "./customer-task-contracts";
 import { CRM_TIMELINE_PERMISSIONS } from "./timeline-contracts";
+// 前九项保留原身份；后续尚未安装的候选采用固定宽度序号，保证 Prisma 目录顺序与声明顺序一致。
 export const CRM_MIGRATIONS = [
   { id: "crm.initial", file: "migrations/001-crm.sql", sha256: "907309f837281f087c72f25675ddd129054b66f85edf69b2fd69cf07646f7a28" },
   { id: "crm.v2-customers", file: "migrations/002-customers.sql", sha256: "99e42256b7e0b0bc54afd070006bff29aa57416d695434035768fb9c4d67b68f" },
@@ -20,15 +21,15 @@ export const CRM_MIGRATIONS = [
   { id: "crm.v7-attachments", file: "migrations/007-attachments.sql", sha256: "50f8bc5097d6a04107db3e64eedaff4c4cdfc97f041cba9b520ff32b2f8b4151" },
   { id: "crm.v8-customer-access", file: "migrations/008-customer-access.sql", sha256: "d72b90e7f67ce5c6d46c8c578c4cb1d02bfad6debc634b8fbc72681c04e48425" },
   { id: "crm.v9-pipeline-publications", file: "migrations/009-pipeline-publications.sql", sha256: "58801b07298563668ad93838f832f28d8376d21911704f2669b38ea60e65b40f" },
-  { id: "crm.v10-opportunities", file: "migrations/010-opportunities.sql", sha256: "1b39b803790d8d6854c0c11ba85f6750f26e6532a7ed67592aceeef4d7b86322" },
-  { id: "crm.v11-opportunity-close-results", file: "migrations/011-opportunity-close-results.sql", sha256: "03735fdd86d869af09fa4041d6b107f8330a0c50cef6305e7c8466669d661459" },
-  { id: "crm.v12-opportunity-migration-preview", file: "migrations/012-opportunity-migration-preview.sql", sha256: "25238c43a93fe2d7fe95c5c74a2b98e82a97edb85a193f12c362cf08429be4d2" },
-  { id: "crm.v13-opportunity-stakeholders", file: "migrations/013-opportunity-stakeholders.sql", sha256: "7abe589b96dc54d399bd672ca4c5ae7636d2565a9ccad526c731bfc18164bd1c" },
-  { id: "crm.v14-opportunity-board-index", file: "migrations/014-opportunity-board-index.sql", sha256: "5bbab5c87bf2f0ed6d9bf2cac5c40807c7be1e7ad8e7e25a459bce59e733e2bf" },
-  { id: "crm.v15-opportunity-close-files", file: "migrations/015-opportunity-close-files.sql", sha256: "127490e91d6ae08914fde2e9062eebfba7d285505f93c2a613d4b0a925839ae1" },
-  { id: "crm.v16-opportunity-tasks", file: "migrations/016-opportunity-tasks.sql", sha256: "7171be31bdf22e8e2600bf7930ed41523583fb59f1746881e83d6183fdbe84af" },
-  { id: "crm.v17-manual-activities", file: "migrations/017-manual-activities.sql", sha256: "adc1ddfc0c2707069c5dfa3ca6029910d5cd1de0189d9322f9a29cf24bd4f7c2" },
-  { id: "crm.v18-customer-tasks", file: "migrations/018-customer-tasks.sql", sha256: "b547c25a4539ac2e2d349ff4517b2180c2d160e0a44b03ed7e0a7499d18d956e" }
+  { id: "crm.w0010-opportunities", file: "migrations/010-opportunities.sql", sha256: "1b39b803790d8d6854c0c11ba85f6750f26e6532a7ed67592aceeef4d7b86322" },
+  { id: "crm.w0011-opportunity-close-results", file: "migrations/011-opportunity-close-results.sql", sha256: "03735fdd86d869af09fa4041d6b107f8330a0c50cef6305e7c8466669d661459" },
+  { id: "crm.w0012-opportunity-migration-preview", file: "migrations/012-opportunity-migration-preview.sql", sha256: "25238c43a93fe2d7fe95c5c74a2b98e82a97edb85a193f12c362cf08429be4d2" },
+  { id: "crm.w0013-opportunity-stakeholders", file: "migrations/013-opportunity-stakeholders.sql", sha256: "7abe589b96dc54d399bd672ca4c5ae7636d2565a9ccad526c731bfc18164bd1c" },
+  { id: "crm.w0014-opportunity-board-index", file: "migrations/014-opportunity-board-index.sql", sha256: "5bbab5c87bf2f0ed6d9bf2cac5c40807c7be1e7ad8e7e25a459bce59e733e2bf" },
+  { id: "crm.w0015-opportunity-close-files", file: "migrations/015-opportunity-close-files.sql", sha256: "127490e91d6ae08914fde2e9062eebfba7d285505f93c2a613d4b0a925839ae1" },
+  { id: "crm.w0016-opportunity-tasks", file: "migrations/016-opportunity-tasks.sql", sha256: "7171be31bdf22e8e2600bf7930ed41523583fb59f1746881e83d6183fdbe84af" },
+  { id: "crm.w0017-manual-activities", file: "migrations/017-manual-activities.sql", sha256: "adc1ddfc0c2707069c5dfa3ca6029910d5cd1de0189d9322f9a29cf24bd4f7c2" },
+  { id: "crm.w0018-customer-tasks", file: "migrations/018-customer-tasks.sql", sha256: "b547c25a4539ac2e2d349ff4517b2180c2d160e0a44b03ed7e0a7499d18d956e" }
 ];
 const modules = ["contracts", "contract-values", "ports", "service", "server", "manifest", "http", "nest", "openapi", "mysql", "platform-host", "package", "metadata",
   "customer-contracts", "customer-ports", "customer-service", "customer-http", "customer-platform", "customer-mysql",
