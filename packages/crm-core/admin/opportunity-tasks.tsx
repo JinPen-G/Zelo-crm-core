@@ -5,6 +5,7 @@ import { Alert, Button, Input, QueryState, Select, useCoreRequest } from "@renta
 import { ChangeCrmOpportunityTaskSchema, CreateCrmOpportunityTaskSchema, CrmOpportunityTaskListSchema,
   CrmOpportunityPendingTasksSchema, CrmOpportunityTaskPlanSchema, type CrmOpportunityTask,
   type CrmOpportunityTaskPlanItem } from "@rental-os/crm-core/opportunity-contracts";
+import { taskTimeFromZone, useCrmTaskSchedule } from "./task-schedule-time";
 
 type Decision = "completed" | "cancelled";
 type TaskAction = "task_created" | "task_resolved";
@@ -16,8 +17,9 @@ export function CrmOpportunityTasks({ recordPath, canCreate, canProcess, disable
   submit(action: TaskAction, parse: (operationId: string) => unknown, taskId?: string): Promise<void>;
 }) {
   const { request, queryKey } = useCoreRequest();
+  const schedule = useCrmTaskSchedule(), [zone, setZone] = useState<string>();
   const [after, setAfter] = useState<string>(), [creating, setCreating] = useState(false);
-  const [title, setTitle] = useState(""), [due, setDue] = useState("");
+  const [title, setTitle] = useState(""), [due, setDue] = useState(""), [remind, setRemind] = useState("");
   const [processing, setProcessing] = useState<CrmOpportunityTask>(), [decision, setDecision] = useState<Decision>(), [note, setNote] = useState("");
   const locked = disabled || creating || Boolean(processing);
   const query = useQuery({ queryKey: [...queryKey, "opportunity-tasks", recordPath, after], retry: false,
@@ -25,14 +27,25 @@ export function CrmOpportunityTasks({ recordPath, canCreate, canProcess, disable
       method: "post", data: { after }, signal
     })) });
   const cancel = () => {
-    setCreating(false); setProcessing(undefined); setTitle(""); setDue(""); setDecision(undefined); setNote(""); onEditing(false);
+    setCreating(false); setProcessing(undefined); setTitle(""); setDue(""); setRemind(""); setDecision(undefined); setNote(""); onEditing(false);
   };
+  let dueAt: string | undefined, remindAt: string | undefined, validSchedule = false;
+  if (zone && due) {
+    try {
+      dueAt = taskTimeFromZone(due, zone);
+      remindAt = remind ? taskTimeFromZone(remind, zone) : undefined;
+      validSchedule = !remindAt || remindAt <= dueAt;
+    } catch { /* 无效或时区跳过的时刻由表单显示。 */ }
+  }
   return <section>
     <h3>商机待办</h3>
-    {canCreate && <Button disabled={locked} onClick={() => { setCreating(true); onEditing(true); }}>新建待办</Button>}
+    {canCreate && <Button disabled={locked || !schedule.isSuccess} onClick={() => {
+      setZone(schedule.data?.timeZone); setCreating(true); onEditing(true);
+    }}>新建待办</Button>}
+    {canCreate && schedule.isError && <Alert type="warning" title="排期时区暂不可用" />}
     <QueryState loading={query.isPending} error={query.error} onRetry={() => query.refetch()}>
       {query.data?.rows.length ? <ul>{query.data.rows.map(task => <li key={task.id}>
-        <p>{task.title} · {states[task.state]} · {new Date(task.dueAt).toLocaleString()}</p>
+        <p>{task.title} · {states[task.state]} · {new Date(task.dueAt).toLocaleString(undefined, { timeZone: schedule.data?.timeZone })}</p>
         {task.resolution && <p>{task.resolution.note}{task.resolution.closeId && " · 关单处置"}</p>}
         {task.state === "pending" && canProcess && <Button disabled={locked || query.isFetching}
           onClick={() => { setProcessing(task); onEditing(true); }}>处理待办</Button>}
@@ -42,10 +55,13 @@ export function CrmOpportunityTasks({ recordPath, canCreate, canProcess, disable
     </QueryState>
     {creating && <section>
       <label>待办标题<Input value={title} maxLength={160} disabled={disabled} onChange={event => setTitle(event.target.value)} /></label>
-      <label>截止时间<Input type="datetime-local" value={due} disabled={disabled} onChange={event => setDue(event.target.value)} /></label>
-      <Button type="primary" disabled={disabled || !title.trim() || !Number.isFinite(new Date(due).valueOf())}
+      <label>截止时间（{zone}）<Input type="datetime-local" value={due} disabled={disabled} onChange={event => setDue(event.target.value)} /></label>
+      <label>提醒时间（选填，默认在截止时提醒）<Input type="datetime-local" value={remind} disabled={disabled}
+        onChange={event => setRemind(event.target.value)} /></label>
+      {due && !validSchedule && <Alert type="warning" title="请输入有效排期，提醒时间须不晚于截止时间" />}
+      <Button type="primary" disabled={disabled || !title.trim() || !validSchedule}
         onClick={() => void submit("task_created", operationId =>
-          CreateCrmOpportunityTaskSchema.parse({ operationId, title, dueAt: new Date(due).toISOString() }))}>保存待办</Button>
+          CreateCrmOpportunityTaskSchema.parse({ operationId, title, dueAt, ...(remindAt ? { remindAt } : {}) }))}>保存待办</Button>
       <Button disabled={disabled} onClick={cancel}>取消</Button>
     </section>}
     {processing && <section>

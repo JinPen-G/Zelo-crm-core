@@ -6,6 +6,7 @@ import { ServiceUnavailableException, type CallHandler, type ExecutionContext, t
 import type { PlatformDatabaseClient } from "@rental-os/platform-api/database";
 import type { CoreHostPermissionStartup } from "@rental-os/platform-core-host";
 import { Observable } from "rxjs";
+import type { CrmTaskReminderWorker } from "./task-reminder-worker";
 
 export class CrmApplicationLifecycle implements OnModuleInit, OnModuleDestroy, OnApplicationShutdown, NestInterceptor {
   private initialization?: Promise<void>;
@@ -15,7 +16,8 @@ export class CrmApplicationLifecycle implements OnModuleInit, OnModuleDestroy, O
   private stopping = false;
   private readonly requests = new Set<Promise<unknown>>();
 
-  constructor(private readonly database: PlatformDatabaseClient, private readonly permissions: CoreHostPermissionStartup) {
+  constructor(private readonly database: PlatformDatabaseClient, private readonly permissions: CoreHostPermissionStartup,
+    private readonly reminders?: CrmTaskReminderWorker) {
     database.manageLifecycle(this);
   }
 
@@ -29,6 +31,7 @@ export class CrmApplicationLifecycle implements OnModuleInit, OnModuleDestroy, O
       if (process.env.DATABASE_CONNECT_ON_START === "true") await this.database.$connect();
       if (this.stopping) return;
       await this.permissions.initialize();
+      if (!this.stopping) this.reminders?.start();
     } catch (error) {
       this.stop();
       // 启动入口在init/listen失败后关闭同一个Nest应用，保持HTTP dispose先于断库。
@@ -71,7 +74,7 @@ export class CrmApplicationLifecycle implements OnModuleInit, OnModuleDestroy, O
   onModuleDestroy(): Promise<void> {
     this.stop();
     return this.draining ??= (async () => {
-      await Promise.allSettled([this.initialization]);
+      await Promise.allSettled([this.initialization, this.reminders?.stop()]);
       // 原拒绝仍交HTTP出口；排空只等真实完成，不把业务403/409解释为关停失败。
       await Promise.allSettled([...this.requests]);
     })();

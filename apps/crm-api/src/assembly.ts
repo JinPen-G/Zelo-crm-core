@@ -28,7 +28,7 @@ export type CrmCorePackageOptions = Pick<
 >;
 
 export function composeCrmApplication(database: PlatformDatabaseClient, input: CoreDeploymentLock,
-  packageOptions: CrmCorePackageOptions = {}, integrations?: () => TenantIntegrationService) {
+  packageOptions: CrmCorePackageOptions = {}, integrations?: () => TenantIntegrationService, reminderWorkerConfigured = false) {
   const lock = CoreDeploymentLockSchema.parse(input), pin = selectCrmDeployment(lock);
   const dependencies = createPublicCoreDependencies<PublicDatabaseTransaction>(database);
   const platformPlan = createPublicPlatformDataPlan();
@@ -49,6 +49,7 @@ export function composeCrmApplication(database: PlatformDatabaseClient, input: C
   const deploymentForTransaction = (transaction: PublicDatabaseTransaction): CoreDeploymentAvailability =>
     transactionCatalogues(transaction).availability;
   const crm = composeCrmPlatformHost<PublicDatabaseTransaction>({ ...dependencies, deploymentForTransaction,
+    reminderWorkerConfigured,
     attachmentAssets: tx => tx.fileAsset,
     deployment: {
       requireRegistered: coreId => catalogue.availability.requireRegistered(coreId),

@@ -17,6 +17,7 @@ import {
 } from "./opportunity-contracts";
 import { CreateCrmOpportunityTaskSchema, ChangeCrmOpportunityTaskSchema, CrmOpportunityTaskSchema, CrmOpportunityTaskListQuerySchema,
   CRM_MAX_PENDING_OPPORTUNITY_TASKS, type CrmOpportunityTask, type CrmOpportunityTaskPlanItem } from "./opportunity-task-contracts";
+import { resolveCrmTaskReminderTime } from "./task-reminder-schedule";
 import type { CrmCustomer } from "./customer-contracts";
 import type { CrmContact } from "./contact-contracts";
 import type { CrmContactPoint } from "./contact-point-contracts";
@@ -379,8 +380,10 @@ export class CrmOpportunityService {
       if ((await tasks.pending(id)).length >= CRM_MAX_PENDING_OPPORTUNITY_TASKS)
         throw new CrmError("state_conflict", "当前商机的未完待办已达到上限");
       const now = this.clock().toISOString();
+      if (command.remindAt !== undefined) resolveCrmTaskReminderTime(command.dueAt, command.remindAt);
       const task = CrmOpportunityTaskSchema.parse({ id: this.id(), customerId, opportunityId: id, assigneeId: principal.subjectId,
-        title: command.title, dueAt: command.dueAt, state: "pending", revision: 1, createdAt: now, updatedAt: now });
+        title: command.title, dueAt: command.dueAt, ...(command.remindAt === undefined ? {} : { remindAt: command.remindAt }),
+        state: "pending", revision: 1, createdAt: now, updatedAt: now });
       await tasks.insert(task);
       return this.record(unit, principal, command.operationId, value, "task_created", payload, task);
     }, "business", "task-create");

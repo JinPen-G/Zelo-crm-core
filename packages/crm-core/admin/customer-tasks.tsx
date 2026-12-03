@@ -10,9 +10,10 @@ import { clearSettingsReference, readSettingsReference, retainSettingsReference 
 import { CRM_CORE_ID, CrmIdSchema, CrmCustomerSchema, CreateCrmCustomerTaskSchema, ChangeCrmCustomerTaskSchema,
   CrmCustomerTaskPageSchema, CrmCustomerTaskHistorySchema, CrmCustomerTaskReceiptSchema, CrmCustomerTaskReceiptLookupSchema,
   type CrmCustomerTask, type CrmCustomerTaskVersion, type CrmCustomerTaskReceipt } from "@rental-os/crm-core/contracts";
+import { taskTimeFromZone, taskWallTime, useCrmTaskSchedule } from "./task-schedule-time";
 
 type Reference = { operationId: string };
-type Values = { title: string; dueAt: string; reason: string };
+type Values = { title: string; dueAt: string; remindAt: string; reason: string };
 type Draft = { action: "create" } | { action: "reschedule" | "complete" | "cancel"; task: CrmCustomerTask };
 type State = "all" | CrmCustomerTask["state"];
 const permissions = [{ resource: "customer", action: "read" }, { resource: "task", action: "read" }];
@@ -22,10 +23,6 @@ function parseReference(value: unknown): Reference | null {
   const result = CrmIdSchema.safeParse(value.operationId);
   return result.success ? { operationId: result.data } : null;
 }
-const inputAt = (value: string) => {
-  const date = new Date(value);
-  return new Date(date.valueOf() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 23);
-};
 function rejected(error: unknown) {
   const response = (error as { response?: { status?: number; data?: { code?: string } } })?.response;
   return response?.status === 400 && response.data?.code === "input_invalid"
@@ -41,8 +38,9 @@ export function CrmCustomerTasksPage() {
 }
 function CustomerTasks({ customerId, tenantId, userId }: { customerId: string; tenantId: string; userId: string }) {
   const host = useCorePageHost(), { request, queryKey } = useCoreRequest(), client = useQueryClient(), { locale } = useLocale();
+  const schedule = useCrmTaskSchedule(), [draftZone, setDraftZone] = useState<string>();
   const text = (zh: string, en: string) => locale === "en-US" ? en : zh;
-  const at = (value: string) => new Date(value).toLocaleString(locale);
+  const at = (value: string) => new Date(value).toLocaleString(locale, { timeZone: schedule.data?.timeZone });
   const actionName = (action: CrmCustomerTaskReceipt["action"]) => action === "created" ? text("建立", "Created")
     : action === "rescheduled" ? text("改期", "Rescheduled") : action === "completed" ? text("完成", "Completed") : text("取消", "Cancelled");
   const base = `/customers/${encodeURIComponent(customerId)}/tasks`, pageKey = [...queryKey, "customer-tasks", customerId];
@@ -102,11 +100,16 @@ function CustomerTasks({ customerId, tenantId, userId }: { customerId: string; t
     if (original.blocked || original.pending || !draft || !parent.isSuccess || parent.data.archived) throw Error("CRM task cannot be dispatched");
     const reference = { operationId: crypto.randomUUID() };
     const scheduling = draft.action === "create" || draft.action === "reschedule";
-    const dueAt = scheduling ? draft.action === "reschedule" && values.dueAt === inputAt(draft.task.dueAt)
-      ? draft.task.dueAt : new Date(values.dueAt).toISOString() : undefined;
-    const command = draft.action === "create" ? CreateCrmCustomerTaskSchema.parse({ operationId: reference.operationId, title: values.title, dueAt })
+    if (scheduling && !draftZone) throw Error("CRM task schedule is unavailable");
+    const scheduleTime = (value: string, prior?: string) => taskTimeFromZone(value, draftZone!, prior);
+    const previous = draft.action === "reschedule" ? draft.task : undefined;
+    const dueAt = scheduling ? scheduleTime(values.dueAt, previous?.dueAt) : undefined;
+    const remindAt = scheduling && values.remindAt ? scheduleTime(values.remindAt, previous?.remindAt) : undefined;
+    if (remindAt && dueAt && remindAt > dueAt) throw Error("CRM task reminder is after deadline");
+    const reminder = remindAt === undefined ? {} : { remindAt };
+    const command = draft.action === "create" ? CreateCrmCustomerTaskSchema.parse({ operationId: reference.operationId, title: values.title, dueAt, ...reminder })
       : ChangeCrmCustomerTaskSchema.parse({ operationId: reference.operationId, expectedRevision: draft.task.revision,
-        action: draft.action, reason: values.reason, ...(scheduling ? { title: values.title, dueAt } : {}) });
+        action: draft.action, reason: values.reason, ...(scheduling ? { title: values.title, dueAt, ...reminder } : {}) });
     const path = draft.action === "create" ? base : `${base}/records/${encodeURIComponent(draft.task.id)}/${draft.action === "reschedule" ? "change" : "resolve"}`;
     const expectedAction = draft.action === "create" ? "created" : draft.action === "reschedule" ? "rescheduled" : draft.action === "complete" ? "completed" : "cancelled";
     retainSettingsReference(storage(), journalKey, reference); setJournal(readJournal()); setConfirmed(undefined);
@@ -122,12 +125,16 @@ function CustomerTasks({ customerId, tenantId, userId }: { customerId: string; t
   const editor = useCoreForm({ form, onSave: save, permissions: [{ resource: "task", action: draftPermission }], disabled });
   useEffect(() => { if (confirmed && !draft && !editor.busy) { form.resetFields(); editor.markClean(); } }, [confirmed, draft, editor.busy, form]);
   const begin = (value: Draft) => {
+    const zone = schedule.data?.timeZone;
+    if ((value.action === "create" || value.action === "reschedule") && (!zone || schedule.isError)) return;
+    setDraftZone(zone);
     setConfirmed(undefined); setFailure(false); form.resetFields(); setDraft(value);
-    form.setFieldsValue(value.action === "create" ? { title: "", dueAt: "", reason: "" }
-      : { title: value.task.title, dueAt: inputAt(value.task.dueAt), reason: "" });
+    form.setFieldsValue(value.action === "create" ? { title: "", dueAt: "", remindAt: "", reason: "" }
+      : { title: value.task.title, dueAt: zone ? taskWallTime(value.task.dueAt, zone) : "",
+        remindAt: zone && value.task.remindAt ? taskWallTime(value.task.remindAt, zone) : "", reason: "" });
     editor.markClean();
   };
-  const reload = async () => { setJournal(readJournal()); await parent.refetch(); await query.refetch(); if (selected) await history.refetch(); };
+  const reload = async () => { setJournal(readJournal()); await schedule.refetch(); await parent.refetch(); await query.refetch(); if (selected) await history.refetch(); };
   const reconcile = () => withLock(async () => {
     const reference = readJournal().pending;
     if (!reference) throw Error("CRM original task reference unavailable");
@@ -147,11 +154,13 @@ function CustomerTasks({ customerId, tenantId, userId }: { customerId: string; t
     actions.push({ id: "cancel", kind: "command", intent: "review", label: text("取消编辑", "Cancel editing"), disabled: busy || editor.busy,
       confirmation: editor.dirty ? text("放弃未保存的修改？", "Discard unsaved changes?") : undefined,
       execute: async () => { setDraft(undefined); form.resetFields(); editor.markClean(); } });
-  } else if (can("create") && can("process")) actions.push({ id: "create", kind: "command", intent: "review", emphasis: "primary", label: text("新建待办", "New task"), disabled,
+  } else if (can("create") && can("process")) actions.push({ id: "create", kind: "command", intent: "review", emphasis: "primary", label: text("新建待办", "New task"),
+    disabled: disabled || !schedule.isSuccess,
     execute: async () => begin({ action: "create" }) });
   return <Form form={form} layout="vertical" {...editor.formProps}>
     <UnsavedChangesGuard dirty={editor.dirty || Boolean(journal.pending)} busy={busy || editor.busy} />
     <CorePage<Values> summary={parent.data?.name} actions={actions}>
+      {schedule.isError && <Alert type="warning" title={text("排期时区暂不可用", "Scheduling time zone is unavailable")} />}
       {journal.blocked && <Alert type="error" title={text("无法保存原操作编号，已暂停提交", "Operation reference storage is unavailable; submission is paused")} />}
       {journal.pending && <Alert type="warning" title={text("待办结果待核对", "Task result needs confirmation")} description={journal.pending.operationId} />}
       {(failure || Boolean(editor.error)) && <Alert type="warning" title={text("操作未确认，请检查输入、权限或核对原操作", "Check input, access or the original operation")} />}
@@ -179,7 +188,7 @@ function CustomerTasks({ customerId, tenantId, userId }: { customerId: string; t
               { title: text("操作", "Actions"), render: (_, row) => <>
                 <Button disabled={busy || Boolean(draft)} onClick={() => { setSelected(row.id); setHistoryBefore(undefined); }}>{text("历史", "History")}</Button>
                 {row.state === "pending" && !parent.data?.archived && <>
-                  {can("update") && <Button disabled={disabled || Boolean(draft) || query.isFetching} onClick={() => begin({ action: "reschedule", task: row })}>{text("修改与改期", "Edit")}</Button>}
+                  {can("update") && <Button disabled={disabled || !schedule.isSuccess || Boolean(draft) || query.isFetching} onClick={() => begin({ action: "reschedule", task: row })}>{text("修改与改期", "Edit")}</Button>}
                   {can("process") && <>
                     <Button disabled={disabled || Boolean(draft) || query.isFetching} onClick={() => begin({ action: "complete", task: row })}>{text("记录完成", "Complete")}</Button>
                     <Button disabled={disabled || Boolean(draft) || query.isFetching} onClick={() => begin({ action: "cancel", task: row })}>{text("取消待办", "Cancel task")}</Button>
@@ -196,8 +205,18 @@ function CustomerTasks({ customerId, tenantId, userId }: { customerId: string; t
         {(draft.action === "create" || draft.action === "reschedule") && <>
           <Form.Item name="title" label={text("下一步行动", "Next action")} rules={[{ required: true, whitespace: true, max: 160 }]}>
             <Input maxLength={160} disabled={disabled || editor.busy} /></Form.Item>
-          <Form.Item name="dueAt" label={text("截止时间（本机时区）", "Due at (your local time)")} rules={[{ required: true },
-            { validator: async (_, value: string) => { if (!Number.isFinite(new Date(value).valueOf())) throw Error(text("请输入有效截止时间", "Enter a valid deadline")); } }]}>
+          <Form.Item name="dueAt" label={`${text("截止时间", "Due at")} (${draftZone})`} rules={[{ required: true },
+            { validator: async (_, value: string) => { try { taskTimeFromZone(value, draftZone!); }
+              catch { throw Error(text("请输入有效截止时间", "Enter a valid deadline")); } } }]}>
+            <Input type="datetime-local" step="0.001" disabled={disabled || editor.busy} /></Form.Item>
+          <Form.Item name="remindAt" label={text("提醒时间（选填，默认在截止时提醒）", "Remind at (optional, defaults to the deadline)")}
+            dependencies={["dueAt"]} rules={[{ validator: async (_, value: string | undefined) => {
+              if (!value) return;
+              const previous = draft.action === "reschedule" ? draft.task : undefined;
+              try { if (taskTimeFromZone(value, draftZone!, previous?.remindAt) >
+                taskTimeFromZone(form.getFieldValue("dueAt"), draftZone!, previous?.dueAt)) throw Error(); }
+              catch { throw Error(text("提醒时间须有效且不晚于截止时间", "Enter a valid time at or before the deadline")); }
+            } }]}>
             <Input type="datetime-local" step="0.001" disabled={disabled || editor.busy} /></Form.Item>
         </>}
         {draft.action !== "create" && <Form.Item name="reason" label={draft.action === "complete" ? text("实际完成情况", "Completion note")

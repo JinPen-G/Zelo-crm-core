@@ -16,16 +16,18 @@ import { createCrmOpenApi } from "@rental-os/crm-core";
 import { composeCrmApplication } from "./assembly";
 import { selectCrmDeployment } from "./configuration";
 import { CrmApplicationLifecycle } from "./lifecycle";
+import { CrmTaskReminderWorker } from "./task-reminder-worker";
 
 export function crmApplicationModule(input: CoreDeploymentLock) {
   const lock = CoreDeploymentLockSchema.parse(input), pin = selectCrmDeployment(lock);
+  const reminderWorkerConfigured = process.env.CRM_TASK_REMINDERS_ENABLED === "true";
   const assembledToken = Symbol("crm.host-assembly");
   type Assembly = ReturnType<typeof composeCrmApplication>;
   @Module({ imports: [PlatformDatabaseModule, ConfigModule], providers: [{
     provide: assembledToken, inject: [PlatformDatabaseClient, ConfigService, ModuleRef],
     useFactory: (database: PlatformDatabaseClient, config: ConfigService, modules: ModuleRef) => composeCrmApplication(database, lock, {
       storageDirectory: config.get<string>("CORE_PACKAGE_STORAGE_ROOT")
-    }, () => modules.get(TenantIntegrationService, { strict: false }))
+    }, () => modules.get(TenantIntegrationService, { strict: false }), reminderWorkerConfigured)
   }], exports: [assembledToken] })
   class CrmDependenciesModule {}
   const coreModule = CoreHostModule.register({ imports: [CrmDependenciesModule], inject: [assembledToken],
@@ -33,10 +35,11 @@ export function crmApplicationModule(input: CoreDeploymentLock) {
     permissions: { inject: [assembledToken, PlatformDatabaseClient],
       useFactory: (_assembly: Assembly, database: PlatformDatabaseClient) => new CoreHostPermissionStartup({ database,
         manifests: [pin.manifest] }) } });
-  @Module({ imports: [PlatformDatabaseModule, coreModule], providers: [{
-    provide: CrmApplicationLifecycle, inject: [PlatformDatabaseClient, CoreHostPermissionStartup],
-    useFactory: (database: PlatformDatabaseClient, permissions: CoreHostPermissionStartup) =>
-      new CrmApplicationLifecycle(database, permissions)
+  @Module({ imports: [PlatformDatabaseModule, coreModule, CrmDependenciesModule], providers: [{
+    provide: CrmApplicationLifecycle, inject: [PlatformDatabaseClient, CoreHostPermissionStartup, assembledToken],
+    useFactory: (database: PlatformDatabaseClient, permissions: CoreHostPermissionStartup, assembly: Assembly) =>
+      new CrmApplicationLifecycle(database, permissions, reminderWorkerConfigured
+        ? new CrmTaskReminderWorker(assembly.crm.reminderGeneration) : undefined)
   }], exports: [CrmApplicationLifecycle] })
   class CrmLifecycleModule {}
   const businessModule = CrmHttpModule.registerFactory({ imports: [CrmDependenciesModule], inject: [assembledToken],

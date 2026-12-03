@@ -41,8 +41,10 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
       const lease = await input.principals.lock(transaction, request.principal, request.principal.tenantId);
       if (request.customerHistory && (resource !== "customer" || request.action !== "read" || request.purpose !== "business"))
         throw new CrmError("denied", "时间线必须使用当前客户业务读取资格");
+      if (request.taskReminderInbox && (resource !== "customer" || request.action !== "read" || request.purpose !== "business"))
+        throw new CrmError("denied", "提醒必须使用当前客户和待办读取资格");
       const historyCategories = (user: SystemUserRow): CrmHistoryCategory[] | undefined => {
-        if (!request.customerHistory) return;
+        if (!request.customerHistory && !request.taskReminderInbox) return;
         const result: CrmHistoryCategory[] = ["customer"];
         if (hasEffectivePermission(user.permissions, "crm:activity:read")) result.push("activity");
         if (hasEffectivePermission(user.permissions, "crm:task:read")) result.push("task");
@@ -61,6 +63,7 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
       const action = request.taskProcess ? "process" : operation?.permission ?? request.action, permissionCode = `crm:${resource}:${action}`;
       const permissions = ["crm:customer:read", ...(resource === "access" ? ["crm:access:manage"] :
         [permissionCode, `crm:${resource}:read`]), ...additionalPermissions,
+        ...(request.taskReminderInbox ? ["crm:task:read"] : []),
         ...(operation?.readRelationships ? ["crm:contact:read", "crm:contact-point:read"] : []),
         ...(lifecycle === "close-with-files" ? ["crm:attachment:read"] : []),
         ...(request.opportunityTaskPlan || lifecycle === "task-create" || lifecycle === "task-process" || lifecycle === "tasks" ? ["crm:task:read"] : []),
@@ -106,6 +109,7 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
           || resource === "activity" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.16" })
           || resource === "task" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.17" })
           || request.customerHistory && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.17" })
+          || request.taskReminderInbox && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.18" })
           || resource === "opportunity" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.9" })
           || operation && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: request.opportunityTaskPlan ? "0.1.15" : operation.dataVersion })
           || again && (!original || original.bindingId !== binding.bindingId || original.revision !== binding.revision || original.dataVersion !== binding.dataVersion))

@@ -36,15 +36,19 @@ import { createMysqlCrmManualActivityExecution } from "./manual-activity-mysql";
 import { CrmCustomerTaskService } from "./customer-task-service";
 import { CrmCustomerHistoryService } from "./customer-history-service";
 import { createMysqlCrmCustomerHistory } from "./customer-history-mysql";
-import { HttpException } from "@nestjs/common";
+import { ForbiddenException, HttpException } from "@nestjs/common";
 import { createMysqlCrmCustomerTaskExecution } from "./customer-task-mysql";
 import type { CollaborationObjectParticipant } from "@rental-os/core-contracts/collaboration";
+import { lockCrmServiceMember } from "./collaboration-services";
+import { createMysqlCrmTaskReminderGeneration, createMysqlCrmTaskReminderInbox } from "./task-reminder-mysql";
 
 export interface CrmPlatformHost<Tx extends PlatformCoreTransaction> {
   opportunities: CrmOpportunityService;
   manualActivities: CrmManualActivityService;
   customerTasks: CrmCustomerTaskService;
   customerHistory: CrmCustomerHistoryService;
+  reminderGeneration: ReturnType<typeof createMysqlCrmTaskReminderGeneration<Tx>>;
+  reminderInbox: ReturnType<typeof createMysqlCrmTaskReminderInbox<Tx>>;
   customerAccess: CrmCustomerAccessService;
   service: CrmSettingsService; customers: CrmCustomerService; contacts: CrmContactService; contactPoints: CrmContactPointService; timeline: CrmTimelineService<Tx>;
   collaborationObjects: CollaborationObjectParticipant<Tx>; principals: PlatformPrincipalAuthority<Tx>; server: CoreServerContribution;
@@ -72,9 +76,36 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
   deploymentForTransaction?: (transaction: Tx) => CoreDeploymentAvailability;
   attachmentAssets?: (transaction: Tx) => CrmFileAssetReader;
   timelineParticipants?: Parameters<typeof createCrmTimelineAuthority<Tx>>[0]["participants"];
+  reminderWorkerConfigured?: boolean;
 }): CrmPlatformHost<Tx> {
   const principals = new PlatformPrincipalAuthority<Tx>(input.users);
   const access = new PlatformCoreAccess<Tx>(input.term, input.deployment, input.deploymentForTransaction);
+  const reminderGeneration = createMysqlCrmTaskReminderGeneration({ database: input.database,
+    authorize: async (tx, member, kind) => {
+      const validate = async () => {
+        const user = await lockCrmServiceMember(tx, input.users, member);
+        const permissions = ["crm:customer:read", "crm:task:read", "crm:task:process",
+          ...(kind === "opportunity" ? ["crm:opportunity:read"] : [])];
+        if (!["own", "all"].includes(user.dataScope) || permissions.some(permission => !hasEffectivePermission(user.permissions, permission)))
+          throw new ForbiddenException("当前待办接收人已失去处理权限");
+        await access.requireMember(tx, user, CRM_CORE_ID);
+        await access.requireBusinessAdmission(tx, CRM_CORE_ID);
+        const binding = await access.binding(tx, { tenantId: user.tenantId, coreId: CRM_CORE_ID });
+        if (!binding || binding.container || !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.18" }))
+          throw new ForbiddenException("当前 CRM 绑定尚未提供提醒数据");
+        return binding;
+      };
+      try {
+        const original = await validate();
+        return { revalidate: async () => {
+          if (!sameBinding(original, await validate())) throw new CrmError("denied", "提醒生成期间 CRM 绑定变化");
+        } };
+      } catch (error) {
+        if (error instanceof HttpException && error.getStatus() === 403) return undefined;
+        throw error;
+      }
+    }
+  });
   const audit = (transaction: Tx, receipt: CrmStoredReceipt) => input.audit.recordCoreBusinessReceipt(transaction, {
     tenantId: receipt.settings.tenantId, userId: receipt.actorId, coreId: CRM_CORE_ID,
     targetType: "crm-settings", targetId: receipt.settings.tenantId, operationId: receipt.operationId,
@@ -199,6 +230,13 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
       }
     }
   }));
+  const reminderInbox = createMysqlCrmTaskReminderInbox({ database: input.database,
+    workerConfigured: input.reminderWorkerConfigured === true,
+    authorize: async (tx, principal) => {
+      const lease = await customerAuthority.authorize(tx, { principal, action: "read", purpose: "business", mutation: false, taskReminderInbox: true });
+      return { ...lease, opportunity: lease.historyCategories?.includes("opportunity") === true };
+    }
+  });
   const contactPoints = new CrmContactPointService(createMysqlCrmContactPointExecution(input.database, {
     authorize: (tx, request) => customerAuthority.authorize(tx, request, "contact-point", [
       ...(request.contact ? ["crm:contact:read"] : []),
@@ -209,7 +247,8 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
       operationId: result.operationId, revision: result.revision, fingerprint, state: result.action
     })
   }));
-  return { service: new CrmSettingsService(execution), customers, opportunities, manualActivities, customerTasks, customerHistory, customerAccess, contacts, contactPoints, timeline, collaborationObjects: timelineAuthority.objects,
+  return { service: new CrmSettingsService(execution), customers, opportunities, manualActivities, customerTasks, customerHistory,
+    reminderGeneration, reminderInbox, customerAccess, contacts, contactPoints, timeline, collaborationObjects: timelineAuthority.objects,
     async authorizeAttachment(tx, principal, scope, action) {
       if (scope.objectType === "opportunity") {
         const lease = await customerAuthority.authorize(tx, { principal, action: "read", purpose: "business", mutation: false,

@@ -1,6 +1,6 @@
 /** 手工商机待办；原服务活动的协作待办继续使用自己的业务来源。 */
 import { z } from "zod";
-import { CrmIdSchema, CrmMemberIdSchema, CrmRevisionSchema } from "./contract-values";
+import { CrmIdSchema, CrmMemberIdSchema, CrmRevisionSchema, CrmTaskReminderTimeSchema } from "./contract-values";
 
 export const CRM_MAX_PENDING_OPPORTUNITY_TASKS = 100;
 const title = z.string().trim().min(1).max(160);
@@ -9,11 +9,12 @@ const dateTime = z.string().datetime();
 const taskState = z.enum(["pending", "completed", "cancelled"]);
 export const CrmOpportunityTaskSchema = z.object({
   id: CrmIdSchema, customerId: CrmIdSchema, opportunityId: CrmIdSchema, assigneeId: CrmMemberIdSchema,
-  title, dueAt: dateTime, state: taskState, revision: CrmRevisionSchema, createdAt: dateTime, updatedAt: dateTime,
+  title, dueAt: dateTime, remindAt: CrmTaskReminderTimeSchema.optional(), state: taskState, revision: CrmRevisionSchema, createdAt: dateTime, updatedAt: dateTime,
   resolution: z.object({ by: CrmMemberIdSchema, at: dateTime, note, closeId: CrmIdSchema.optional() }).strict().optional()
 }).strict();
 export type CrmOpportunityTask = z.infer<typeof CrmOpportunityTaskSchema>;
-export const CreateCrmOpportunityTaskSchema = z.object({ operationId: CrmIdSchema, title, dueAt: dateTime }).strict();
+export const CreateCrmOpportunityTaskSchema = z.object({ operationId: CrmIdSchema, title, dueAt: dateTime,
+  remindAt: CrmTaskReminderTimeSchema.optional() }).strict();
 const taskDecision = z.object({ expectedRevision: CrmRevisionSchema,
   decision: z.enum(["completed", "cancelled"]), note }).strict();
 export const ChangeCrmOpportunityTaskSchema = taskDecision.extend({ operationId: CrmIdSchema });
