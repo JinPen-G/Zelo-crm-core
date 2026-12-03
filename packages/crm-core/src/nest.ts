@@ -12,6 +12,7 @@ import type { CrmCustomerAccessService } from "./customer-access-service";
 import { CrmContactService } from "./contact-service";
 import { CrmContactPointService } from "./contact-point-service";
 import { CrmManualActivityService } from "./manual-activity-service";
+import { CrmCustomerTaskService } from "./customer-task-service";
 import { CrmTimelineService } from "./timeline-service";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { finished } from "node:stream/promises";
@@ -24,6 +25,7 @@ export interface CrmHttpApplication { service: CrmSettingsService; customers: Cr
   customerAccess?: CrmCustomerAccessService;
   opportunities?: CrmOpportunityService;
   manualActivities?: CrmManualActivityService;
+  customerTasks?: CrmCustomerTaskService;
   timeline: Pick<CrmTimelineService<never>, "list" | "recordService" | "createFollowUp" | "receipt">; principals: CrmPrincipalAccessor }
 const principalToken = Symbol("crm.principal"), applicationToken = Symbol("crm.application"), attachmentToken = Symbol("crm.attachments");
 const customerAccessToken = Symbol("crm.customerAccess");
@@ -46,7 +48,48 @@ export class CrmController {
     @Inject(attachmentToken) private readonly attachments: CrmAttachmentRuntime | null = null,
     @Inject(customerAccessToken) private readonly customerAccess: CrmCustomerAccessService | null = null,
     @Inject(CrmOpportunityService) private readonly opportunities: CrmOpportunityService | null = null,
-    @Inject(CrmManualActivityService) private readonly manualActivities: CrmManualActivityService | null = null) {}
+    @Inject(CrmManualActivityService) private readonly manualActivities: CrmManualActivityService | null = null,
+    @Inject(CrmCustomerTaskService) private readonly customerTasks: CrmCustomerTaskService | null = null) {}
+  private customerTaskRuntime() {
+    if (!this.customerTasks) throw new ServiceUnavailableException("当前宿主未装配客户待办");
+    return this.customerTasks;
+  }
+  @Post(CRM_HTTP.customerTaskList.path) @HttpCode(200)
+  customerTaskList(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.customerTaskRuntime().list(who, CRM_HTTP.customerTaskList.params.parse(params).customerId, body));
+  }
+  @Post(CRM_HTTP.customerTaskCreate.path) @HttpCode(200)
+  customerTaskCreate(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.customerTaskRuntime().create(who, CRM_HTTP.customerTaskCreate.params.parse(params).customerId, body));
+  }
+  @Post(CRM_HTTP.customerTaskChange.path) @HttpCode(200)
+  customerTaskChange(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => {
+      const { customerId, taskId } = CRM_HTTP.customerTaskChange.params.parse(params);
+      return this.customerTaskRuntime().change(who, customerId, taskId, CRM_HTTP.customerTaskChange.body.parse(body));
+    });
+  }
+  @Post(CRM_HTTP.customerTaskResolve.path) @HttpCode(200)
+  customerTaskResolve(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => {
+      const { customerId, taskId } = CRM_HTTP.customerTaskResolve.params.parse(params);
+      return this.customerTaskRuntime().change(who, customerId, taskId, CRM_HTTP.customerTaskResolve.body.parse(body));
+    });
+  }
+  @Post(CRM_HTTP.customerTaskHistory.path) @HttpCode(200)
+  customerTaskHistory(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => {
+      const { customerId, taskId } = CRM_HTTP.customerTaskHistory.params.parse(params);
+      return this.customerTaskRuntime().history(who, customerId, taskId, body);
+    });
+  }
+  @Get(CRM_HTTP.customerTaskReceipt.path)
+  customerTaskReceipt(@Param() params: unknown) {
+    return this.invoke(who => {
+      const { customerId, operationId } = CRM_HTTP.customerTaskReceipt.params.parse(params);
+      return this.customerTaskRuntime().receipt(who, customerId, operationId);
+    });
+  }
   private opportunityRuntime() {
     if (!this.opportunities) throw new ServiceUnavailableException("当前宿主未装配商机");
     return this.opportunities;
@@ -432,7 +475,8 @@ export class CrmController {
 export class CrmHttpModule {
   static register(service: CrmSettingsService, principals: CrmPrincipalAccessor, customers: CrmCustomerService,
     timeline: CrmHttpApplication["timeline"], contacts?: CrmContactService, contactPoints?: CrmContactPointService, attachments?: CrmAttachmentRuntime,
-    customerAccess?: CrmCustomerAccessService, opportunities?: CrmOpportunityService, manualActivities?: CrmManualActivityService): DynamicModule {
+    customerAccess?: CrmCustomerAccessService, opportunities?: CrmOpportunityService, manualActivities?: CrmManualActivityService,
+    customerTasks?: CrmCustomerTaskService): DynamicModule {
     return { module: CrmHttpModule, controllers: [CrmController], providers: [
       { provide: CrmSettingsService, useValue: service }, { provide: principalToken, useValue: principals },
       { provide: CrmCustomerService, useValue: customers }, { provide: CrmTimelineService, useValue: timeline },
@@ -440,7 +484,8 @@ export class CrmHttpModule {
       { provide: CrmContactPointService, useValue: contactPoints ?? null }, { provide: attachmentToken, useValue: attachments ?? null },
       { provide: customerAccessToken, useValue: customerAccess ?? null },
       { provide: CrmOpportunityService, useValue: opportunities ?? null },
-      { provide: CrmManualActivityService, useValue: manualActivities ?? null }
+      { provide: CrmManualActivityService, useValue: manualActivities ?? null },
+      { provide: CrmCustomerTaskService, useValue: customerTasks ?? null }
     ] };
   }
   static registerFactory(options: { imports?: ModuleMetadata["imports"] } & Pick<FactoryProvider<CrmHttpApplication>, "inject" | "useFactory">): DynamicModule {
@@ -454,6 +499,7 @@ export class CrmHttpModule {
       { provide: customerAccessToken, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.customerAccess ?? null },
       { provide: CrmOpportunityService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.opportunities ?? null },
       { provide: CrmManualActivityService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.manualActivities ?? null },
+      { provide: CrmCustomerTaskService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.customerTasks ?? null },
       { provide: CrmTimelineService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.timeline },
       { provide: principalToken, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.principals }
     ] };

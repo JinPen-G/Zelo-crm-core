@@ -14,3 +14,4 @@ export * from "./contact-point-service";
 export * from "./timeline-contracts";
 export * from "./timeline-service";
 export * from "./manual-activity-service";
+export * from "./customer-task-service";

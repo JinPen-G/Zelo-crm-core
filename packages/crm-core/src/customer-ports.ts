@@ -28,6 +28,7 @@ export interface CrmCustomerExecutionRequest {
   purpose: "business" | "original_receipt"; mutation: boolean;
   opportunityLifecycle?: "close" | "reopen" | "history" | "migration-preview" | "migrate" | "stakeholders" | "stakeholder-edit" | "board" | "close-with-files" | "attachment-opportunity" | "tasks" | "task-create" | "task-process";
   opportunityTaskPlan?: boolean;
+  taskProcess?: boolean;
 }
 export interface CrmCustomerExecution {
   run<T>(request: CrmCustomerExecutionRequest, work: (store: CrmCustomerRepository, access: CrmCustomerAccess) => Promise<T>): Promise<T>;

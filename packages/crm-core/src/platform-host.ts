@@ -33,11 +33,14 @@ import type { AutomationIdentityReader } from "@rental-os/platform-server/automa
 import type { CoreServerContribution } from "@rental-os/core-contracts";
 import { CrmManualActivityService } from "./manual-activity-service";
 import { createMysqlCrmManualActivityExecution } from "./manual-activity-mysql";
+import { CrmCustomerTaskService } from "./customer-task-service";
+import { createMysqlCrmCustomerTaskExecution } from "./customer-task-mysql";
 import type { CollaborationObjectParticipant } from "@rental-os/core-contracts/collaboration";
 
 export interface CrmPlatformHost<Tx extends PlatformCoreTransaction> {
   opportunities: CrmOpportunityService;
   manualActivities: CrmManualActivityService;
+  customerTasks: CrmCustomerTaskService;
   customerAccess: CrmCustomerAccessService;
   service: CrmSettingsService; customers: CrmCustomerService; contacts: CrmContactService; contactPoints: CrmContactPointService; timeline: CrmTimelineService<Tx>;
   collaborationObjects: CollaborationObjectParticipant<Tx>; principals: PlatformPrincipalAuthority<Tx>; server: CoreServerContribution;
@@ -150,6 +153,11 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
       principal: request.principal, action: request.action, purpose: request.purpose, mutation: request.action !== "read"
     }, "activity", request.scope.objectType === "opportunity" ? ["crm:opportunity:read"] : []) }));
   const customers = new CrmCustomerService(createMysqlCrmCustomerExecution(input.database, customerAuthority));
+  const customerTasks = new CrmCustomerTaskService(createMysqlCrmCustomerTaskExecution({ database: input.database, audit: input.audit,
+    authorize: (tx, request) => customerAuthority.authorize(tx, {
+      principal: request.principal, action: request.action === "process" ? "update" : request.action,
+      purpose: request.purpose, mutation: request.action !== "read", taskProcess: request.action === "process"
+    }, "task", request.action === "create" ? ["crm:task:process"] : []) }));
   const opportunities = new CrmOpportunityService(createMysqlCrmOpportunityExecution({
     database: input.database, audit: input.audit, attachmentAssets: input.attachmentAssets,
     authorize: (tx, request) => customerAuthority.authorize(tx, request, "opportunity")
@@ -179,7 +187,7 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
       operationId: result.operationId, revision: result.revision, fingerprint, state: result.action
     })
   }));
-  return { service: new CrmSettingsService(execution), customers, opportunities, manualActivities, customerAccess, contacts, contactPoints, timeline, collaborationObjects: timelineAuthority.objects,
+  return { service: new CrmSettingsService(execution), customers, opportunities, manualActivities, customerTasks, customerAccess, contacts, contactPoints, timeline, collaborationObjects: timelineAuthority.objects,
     async authorizeAttachment(tx, principal, scope, action) {
       if (scope.objectType === "opportunity") {
         const lease = await customerAuthority.authorize(tx, { principal, action: "read", purpose: "business", mutation: false,

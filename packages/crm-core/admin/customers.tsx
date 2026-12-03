@@ -148,6 +148,8 @@ function CustomerEditor({ customerId, tenantId, userId }: { customerId?: string;
   if (customerId && own && !query.error) actions.push({ id: "activities", kind: "navigate", label: text("活动记录", "Activities"),
     permissions: [{ resource: "customer", action: "read" }, { resource: "activity", action: "read" }],
     to: page("customer-activities", customerId) });
+  if (customerId && own && !query.error) actions.push({ id: "tasks", kind: "navigate", label: text("客户待办", "Tasks"),
+    permissions: [{ resource: "customer", action: "read" }, { resource: "task", action: "read" }], to: page("customer-tasks", customerId) });
   if (customerId && own && !query.error) actions.push({ id: "timeline", kind: "navigate", label: text("服务记录与跟进", "Services and follow-ups"),
     permissions: [{ resource: "customer", action: "read" }, { resource: "activity", action: "read" }, { resource: "task", action: "read" }],
     to: page("customer-timeline", customerId) });

@@ -10,6 +10,7 @@ import { CRM_CONTACT_HTTP } from "./contact-http";
 import { CRM_CONTACT_POINT_HTTP } from "./contact-point-http";
 import { CRM_ATTACHMENT_HTTP } from "./attachment-http";
 import { CRM_MANUAL_ACTIVITY_HTTP } from "./manual-activity-http";
+import { CRM_CUSTOMER_TASK_HTTP } from "./customer-task-http";
 import { CRM_TIMELINE_HTTP } from "./timeline-http";
 export const CRM_HTTP_BASE = "cores/crm";
 export const CrmErrorBodySchema = z.object({ code: z.string(), message: z.string() }).strict();
@@ -25,7 +26,7 @@ export const CRM_HTTP = {
   receipt: { method: "GET", path: "operations/:operationId", resource: "settings", permission: "manage", purpose: "original_receipt", startsNewBusiness: false,
     summary: "核对本人原配置操作", params: z.object({ operationId: CrmIdSchema }).strict(), response: CrmReceiptLookupSchema },
   ...CRM_CUSTOMER_HTTP, ...CRM_CUSTOMER_ACCESS_HTTP, ...CRM_CONTACT_HTTP, ...CRM_CONTACT_POINT_HTTP, ...CRM_ATTACHMENT_HTTP, ...CRM_TIMELINE_HTTP,
-  ...CRM_OPPORTUNITY_HTTP, ...CRM_MANUAL_ACTIVITY_HTTP
+  ...CRM_OPPORTUNITY_HTTP, ...CRM_MANUAL_ACTIVITY_HTTP, ...CRM_CUSTOMER_TASK_HTTP
 } as const;
 export const crmHttpActionId = (action: keyof typeof CRM_HTTP) => action.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`);
 export function createCrmHttpContribution(): CoreHttpContribution {

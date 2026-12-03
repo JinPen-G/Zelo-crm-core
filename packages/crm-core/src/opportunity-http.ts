@@ -47,7 +47,7 @@ export const CRM_OPPORTUNITY_HTTP = {
     summary: "读取商机主关联的待办及处置状态", body: CrmOpportunityTaskListQuerySchema, response: CrmOpportunityTaskListSchema },
   opportunityPendingTasks: { ...read, resource: "task", method: "GET", path: `${base}/records/:opportunityId/tasks/pending`, params: opportunity,
     summary: "预览关单要逐项处置的未完待办", response: CrmOpportunityPendingTasksSchema },
-  opportunityTaskCreate: { ...write, resource: "task", permission: "create", startsNewBusiness: true,
+  opportunityTaskCreate: { ...write, resource: "task", permission: "create",
     path: `${base}/records/:opportunityId/tasks`, params: opportunity,
     summary: "在当前商机下新建本人待办", body: CreateCrmOpportunityTaskSchema, response: CrmOpportunityReceiptSchema },
   opportunityTaskChange: { ...write, resource: "task", permission: "process",

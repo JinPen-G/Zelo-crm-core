@@ -32,7 +32,7 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
 }) {
   return {
     async authorize(transaction: Tx, request: CrmCustomerExecutionRequest,
-      resource: "customer" | "contact" | "contact-point" | "attachment" | "access" | "opportunity" | "activity" = "customer", additionalPermissions: readonly string[] = []):
+      resource: "customer" | "contact" | "contact-point" | "attachment" | "access" | "opportunity" | "activity" | "task" = "customer", additionalPermissions: readonly string[] = []):
     Promise<CrmCustomerAccess & { revalidate(): Promise<void> }> {
       if (!["read", "create", "update"].includes(request.action) || request.mutation !== (request.action !== "read")
         || !["business", "original_receipt"].includes(request.purpose) || request.purpose === "original_receipt" && request.action !== "read")
@@ -44,7 +44,9 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
         throw new CrmError("denied", "CRM 商机操作与授权入口不匹配");
       if (request.opportunityTaskPlan && lifecycle !== "close" && lifecycle !== "close-with-files")
         throw new CrmError("denied", "关单待办计划与当前操作不匹配");
-      const action = operation?.permission ?? request.action, permissionCode = `crm:${resource}:${action}`;
+      if (request.taskProcess && (resource !== "task" || request.action !== "update" || request.purpose !== "business"))
+        throw new CrmError("denied", "客户待办处置与当前操作不匹配");
+      const action = request.taskProcess ? "process" : operation?.permission ?? request.action, permissionCode = `crm:${resource}:${action}`;
       const permissions = ["crm:customer:read", ...(resource === "access" ? ["crm:access:manage"] :
         [permissionCode, `crm:${resource}:read`]), ...additionalPermissions,
         ...(operation?.readRelationships ? ["crm:contact:read", "crm:contact-point:read"] : []),
@@ -71,8 +73,9 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
         if (request.purpose === "business") {
           await input.access.requireMember(transaction, user, CRM_CORE_ID);
           await input.access.requireBusinessAdmission(transaction, CRM_CORE_ID);
-          // 已有客户/商机的活动是存量跟进，HTTP 同样登记为普通业务。
-          if (request.action === "create" && resource !== "activity") await input.access.requireNewBusiness(transaction, user.tenantId);
+          // 已有客户/商机的活动和待办是存量跟进，HTTP 同样登记为普通业务。
+          if (request.action === "create" && resource !== "activity" && resource !== "task" && lifecycle !== "task-create")
+            await input.access.requireNewBusiness(transaction, user.tenantId);
         } else if (resource !== "customer") {
           // 原收据在业务停用时仍可查，当前成员分配已撤回时立即拒绝。
           const rows = await transaction.$queryRaw<Array<{ state: string; revision: bigint | number; operationId: string }>>`
@@ -89,6 +92,7 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
           || resource === "attachment" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.6" })
           || resource === "access" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.7" })
           || resource === "activity" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.16" })
+          || resource === "task" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.17" })
           || resource === "opportunity" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.9" })
           || operation && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: request.opportunityTaskPlan ? "0.1.15" : operation.dataVersion })
           || again && (!original || original.bindingId !== binding.bindingId || original.revision !== binding.revision || original.dataVersion !== binding.dataVersion))
