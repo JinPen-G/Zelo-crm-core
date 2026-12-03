@@ -71,7 +71,8 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
         if (request.purpose === "business") {
           await input.access.requireMember(transaction, user, CRM_CORE_ID);
           await input.access.requireBusinessAdmission(transaction, CRM_CORE_ID);
-          if (request.action === "create") await input.access.requireNewBusiness(transaction, user.tenantId);
+          // 已有客户/商机的活动是存量跟进，HTTP 同样登记为普通业务。
+          if (request.action === "create" && resource !== "activity") await input.access.requireNewBusiness(transaction, user.tenantId);
         } else if (resource !== "customer") {
           // 原收据在业务停用时仍可查，当前成员分配已撤回时立即拒绝。
           const rows = await transaction.$queryRaw<Array<{ state: string; revision: bigint | number; operationId: string }>>`

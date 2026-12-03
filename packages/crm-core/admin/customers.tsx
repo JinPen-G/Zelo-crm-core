@@ -145,6 +145,9 @@ function CustomerEditor({ customerId, tenantId, userId }: { customerId?: string;
     finally { if (active.current) setReconciling(false); }
   };
   const actions: CoreAdminPageAction<Values>[] = [{ id: "back", kind: "navigate", label: text("客户列表", "Customer list"), to: page("customers") }];
+  if (customerId && own && !query.error) actions.push({ id: "activities", kind: "navigate", label: text("活动记录", "Activities"),
+    permissions: [{ resource: "customer", action: "read" }, { resource: "activity", action: "read" }],
+    to: page("customer-activities", customerId) });
   if (customerId && own && !query.error) actions.push({ id: "timeline", kind: "navigate", label: text("服务记录与跟进", "Services and follow-ups"),
     permissions: [{ resource: "customer", action: "read" }, { resource: "activity", action: "read" }, { resource: "task", action: "read" }],
     to: page("customer-timeline", customerId) });

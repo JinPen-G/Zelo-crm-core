@@ -183,7 +183,10 @@ function Opportunities({ customerId, tenantId, userId, initialOpportunity, initi
   const displayed = selectedDetail?.opportunity, fields = draft && (draft.kind === "create" ? draft.options.fields : draft.detail.fields);
   return <CorePage actions={[
     { id: "back", kind: "navigate", label: "客户资料", to: { coreId: CRM_CORE_ID, pageId: "customer-detail", params: { customerId } } },
-    { id: "board", kind: "navigate", label: "销售看板", to: { coreId: CRM_CORE_ID, pageId: "opportunity-board" } }
+    { id: "board", kind: "navigate", label: "销售看板", to: { coreId: CRM_CORE_ID, pageId: "opportunity-board" } },
+    ...(displayed ? [{ id: "activities", kind: "navigate" as const, label: "活动记录", disabled: disabled || editing,
+      permissions: [{ resource: "customer", action: "read" }, { resource: "opportunity", action: "read" }, { resource: "activity", action: "read" }],
+      to: { coreId: CRM_CORE_ID, pageId: "opportunity-activities", params: { customerId, opportunityId: displayed.id } } }] : [])
   ]}>
     <UnsavedChangesGuard dirty={editing || Boolean(journal.pending)} busy={busy} />
     {journal.blocked && <Alert type="error" title="无法保留商机操作记录" />}

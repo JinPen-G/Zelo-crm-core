@@ -215,7 +215,7 @@ export async function lockCrmOpportunityParent<Tx extends PlatformCoreTransactio
   const customer = await new MysqlCrmCustomerRepository(tx, tenantId, async () => { throw Error("Cannot write customer"); })
     .customer(customerId, ownerId);
   if (!customer || customer.id !== customerId || (mutation && customer.archived))
-    throw new CrmError("not_found", "客户不可访问或当前状态不允许此附件操作");
+    throw new CrmError("not_found", "客户不可访问或当前状态不允许此操作");
   const rows = await tx.$queryRaw<ValueRow[]>`SELECT id,revision,pipeline_version AS pipelineVersion,value FROM crm_opportunities
     WHERE tenant_id=${tenantId} AND customer_id=${customerId} AND owner_id=${ownerId} AND id=${opportunityId} FOR UPDATE`;
   if (!rows[0] || decodeOpportunity(rows[0], ownerId, customerId).id !== opportunityId)
