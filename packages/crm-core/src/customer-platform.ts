@@ -14,6 +14,9 @@ type OpportunityOperation = {
 const opportunityOperations: Record<NonNullable<CrmCustomerExecutionRequest["opportunityLifecycle"]>, OpportunityOperation> = {
   close: { action: "update", permission: "close", dataVersion: "0.1.10" },
   "close-with-files": { action: "update", permission: "close", dataVersion: "0.1.14" },
+  tasks: { action: "read", permission: "read", dataVersion: "0.1.15" },
+  "task-create": { action: "create", permission: "read", dataVersion: "0.1.15" },
+  "task-process": { action: "update", permission: "read", dataVersion: "0.1.15" },
   "attachment-opportunity": { action: "read", permission: "read", dataVersion: "0.1.14" },
   reopen: { action: "update", permission: "reopen", dataVersion: "0.1.10" },
   history: { action: "read", permission: "read", dataVersion: "0.1.10" },
@@ -39,11 +42,16 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
       const operation = lifecycle !== undefined && Object.hasOwn(opportunityOperations, lifecycle) ? opportunityOperations[lifecycle] : undefined;
       if (lifecycle !== undefined && (!operation || resource !== "opportunity" || request.purpose !== "business" || request.action !== operation.action))
         throw new CrmError("denied", "CRM 商机操作与授权入口不匹配");
+      if (request.opportunityTaskPlan && lifecycle !== "close" && lifecycle !== "close-with-files")
+        throw new CrmError("denied", "关单待办计划与当前操作不匹配");
       const action = operation?.permission ?? request.action, permissionCode = `crm:${resource}:${action}`;
       const permissions = ["crm:customer:read", ...(resource === "access" ? ["crm:access:manage"] :
         [permissionCode, `crm:${resource}:read`]), ...additionalPermissions,
         ...(operation?.readRelationships ? ["crm:contact:read", "crm:contact-point:read"] : []),
-        ...(lifecycle === "close-with-files" ? ["crm:attachment:read"] : [])];
+        ...(lifecycle === "close-with-files" ? ["crm:attachment:read"] : []),
+        ...(request.opportunityTaskPlan || lifecycle === "task-create" || lifecycle === "task-process" || lifecycle === "tasks" ? ["crm:task:read"] : []),
+        ...(request.opportunityTaskPlan || lifecycle === "task-create" || lifecycle === "task-process" ? ["crm:task:process"] : []),
+        ...(lifecycle === "task-create" ? ["crm:task:create"] : [])];
       const hasPermissions = (user: SystemUserRow) => permissions.every(permission =>
         operation?.explicit && permission === permissionCode ? user.permissions.includes(permission)
           : hasEffectivePermission(user.permissions, permission));
@@ -80,7 +88,7 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
           || resource === "attachment" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.6" })
           || resource === "access" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.7" })
           || resource === "opportunity" && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.9" })
-          || operation && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: operation.dataVersion })
+          || operation && !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: request.opportunityTaskPlan ? "0.1.15" : operation.dataVersion })
           || again && (!original || original.bindingId !== binding.bindingId || original.revision !== binding.revision || original.dataVersion !== binding.dataVersion))
           throw new CrmError("denied", "CRM 原绑定已变化或数据版本不可读");
         original = binding;

@@ -127,6 +127,34 @@ export class CrmController {
       return this.opportunityRuntime().migrate(who, customerId, opportunityId, body);
     });
   }
+  @Post(CRM_HTTP.opportunityTasks.path) @HttpCode(200)
+  opportunityTasks(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => {
+      const { customerId, opportunityId } = CRM_HTTP.opportunityTasks.params.parse(params);
+      return this.opportunityRuntime().tasks(who, customerId, opportunityId, body);
+    });
+  }
+  @Get(CRM_HTTP.opportunityPendingTasks.path)
+  opportunityPendingTasks(@Param() params: unknown) {
+    return this.invoke(who => {
+      const { customerId, opportunityId } = CRM_HTTP.opportunityPendingTasks.params.parse(params);
+      return this.opportunityRuntime().pendingTasks(who, customerId, opportunityId);
+    });
+  }
+  @Post(CRM_HTTP.opportunityTaskCreate.path) @HttpCode(200)
+  opportunityTaskCreate(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => {
+      const { customerId, opportunityId } = CRM_HTTP.opportunityTaskCreate.params.parse(params);
+      return this.opportunityRuntime().createTask(who, customerId, opportunityId, body);
+    });
+  }
+  @Post(CRM_HTTP.opportunityTaskChange.path) @HttpCode(200)
+  opportunityTaskChange(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => {
+      const { customerId, opportunityId, taskId } = CRM_HTTP.opportunityTaskChange.params.parse(params);
+      return this.opportunityRuntime().changeTask(who, customerId, opportunityId, taskId, body);
+    });
+  }
   @Post(CRM_HTTP.opportunityClose.path) @HttpCode(200)
   opportunityClose(@Param() params: unknown, @Body() body: unknown) {
     return this.invoke(who => {

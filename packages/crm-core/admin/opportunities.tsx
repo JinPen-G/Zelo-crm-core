@@ -10,6 +10,7 @@ import { CreateCrmOpportunitySchema, CrmOpportunityCreateOptionsSchema, CrmOppor
   MoveCrmOpportunitySchema, UpdateCrmOpportunitySchema, CrmOpportunityMigrationPreviewSchema } from "@rental-os/crm-core/opportunity-contracts";
 import type { z } from "zod";
 import { OpportunityStakeholders } from "./opportunity-stakeholders";
+import { CrmOpportunityTasks } from "./opportunity-tasks";
 import { CrmEvidenceHistory } from "./opportunity-evidence";
 import { CrmOpportunityMigration } from "./opportunity-migration";
 import { CrmOpportunityResolution, type CrmResolutionDraft } from "./opportunity-resolution";
@@ -65,8 +66,11 @@ function Opportunities({ customerId, tenantId, userId, initialOpportunity, initi
   const [move, setMove] = useState<{ detail: Detail; stageId?: string; reason: string }>();
   const [resolution, setResolution] = useState<CrmResolutionDraft>(), [closeBefore, setCloseBefore] = useState<number>();
   const [migration, setMigration] = useState<Detail>();
+  const [tasksOpen, setTasksOpen] = useState(false), [tasksDirty, setTasksDirty] = useState(false);
   const [stakeholdersOpen, setStakeholdersOpen] = useState(false), [stakeholdersDirty, setStakeholdersDirty] = useState(false);
   const stakeholderRead = [{ resource: "contact", action: "read" }, { resource: "contact-point", action: "read" }];
+  const canReadTasks = host.canAccess(CRM_CORE_ID, [{ resource: "task", action: "read" }]);
+  const canProcessTasks = canReadTasks && host.canAccess(CRM_CORE_ID, [{ resource: "task", action: "process" }]);
   const canReadAttachments = host.canAccess(CRM_CORE_ID, [{ resource: "attachment", action: "read" }]);
   const canDownloadEvidence = canReadAttachments && host.canAccess(CRM_CORE_ID, [{ resource: "attachment", action: "download" }]);
   const canSeeStakeholders = host.canAccess(CRM_CORE_ID, stakeholderRead);
@@ -92,7 +96,7 @@ function Opportunities({ customerId, tenantId, userId, initialOpportunity, initi
   }, [journalKey]);
   const clear = (reference: Reference) => { clearSettingsReference(storage(), journalKey, reference); setJournal(refreshJournal()); };
   const select = (id: string) => {
-    setSelected(id); setBefore(undefined); setCloseBefore(undefined); setStakeholdersOpen(false); setStakeholdersDirty(false);
+    setSelected(id); setBefore(undefined); setCloseBefore(undefined); setStakeholdersOpen(false); setStakeholdersDirty(false); setTasksOpen(false); setTasksDirty(false);
   };
   const run = async (work: () => Promise<void>, propagate = false) => {
     setBusy(true); setError(undefined);
@@ -149,7 +153,7 @@ function Opportunities({ customerId, tenantId, userId, initialOpportunity, initi
         : { value: value.probability.trim() ? Number(value.probability) : NaN, reason: value.probabilityReason }
     }), record.id);
   };
-  const disabled = busy || journal.blocked || Boolean(journal.pending), editing = Boolean(draft || move || resolution || migration || stakeholdersDirty);
+  const disabled = busy || journal.blocked || Boolean(journal.pending), editing = Boolean(draft || move || resolution || migration || stakeholdersDirty || tasksDirty);
   const allowedStages = move?.detail.pipeline.stages.filter((stage, i, all) => stage.id !== move.detail.opportunity.stageId
     && (move.detail.fields.redirectStage || i === all.findIndex(item => item.id === move.detail.opportunity.stageId) + 1)) ?? [];
   const beginCreate = (value: Options) => setDraft({ kind: "create", options: value, title: "", date: "", amount: "", currency: value.defaultCurrency,
@@ -224,6 +228,14 @@ function Opportunities({ customerId, tenantId, userId, initialOpportunity, initi
           canEdit={displayed.status === "open" && host.canAccess(CRM_CORE_ID, [{ resource: "opportunity", action: "stakeholder-edit" }])}
           disabled={disabled || Boolean(draft || move || resolution || migration)}
           submit={(action, parse, propagate) => submit(`${recordPath}/stakeholders/change`, action, parse, displayed.id, propagate)} />}
+        {canReadTasks && <Button disabled={disabled || editing} onClick={() => setTasksOpen(!tasksOpen)}>
+          {tasksOpen ? "收起待办" : "商机待办"}</Button>}
+        {tasksOpen && canReadTasks && <CrmOpportunityTasks key={displayed.id} recordPath={recordPath}
+          canCreate={canProcessTasks && host.canAccess(CRM_CORE_ID, [{ resource: "task", action: "create" }])}
+          canProcess={canProcessTasks} onEditing={setTasksDirty}
+          disabled={disabled || Boolean(draft || move || resolution || migration || stakeholdersDirty)}
+          submit={(action, parse, taskId) => submit(taskId ? `${recordPath}/tasks/${encodeURIComponent(taskId)}/resolve`
+            : `${recordPath}/tasks`, action, parse, displayed.id)} />}
         <h3>阶段记录</h3>
         <ul>{timeline.data?.entries.map(event => <li key={event.revision}>{new Date(event.at).toLocaleString()} · v{event.pipelineVersion} ·
           {" "}{event.stageName ?? event.stageId}{event.reopenedCloseId ? " · 重开" : event.previousPipelineVersion !== undefined
@@ -296,7 +308,8 @@ function Opportunities({ customerId, tenantId, userId, initialOpportunity, initi
       }}
       submit={parse => submit(`${recordPath}/migrate`, "migrated", parse, migration.opportunity.id)} />}
     {resolution && <CrmOpportunityResolution key={`${resolution.kind}/${resolution.detail.opportunity.id}`}
-      draft={resolution} disabled={disabled} canReadAttachments={canReadAttachments} initialCurrency={options.data?.defaultCurrency} cancel={() => setResolution(undefined)}
+      draft={resolution} disabled={disabled} canReadAttachments={canReadAttachments}
+      canReadTasks={canReadTasks} canProcessTasks={canProcessTasks} recordPath={recordPath} initialCurrency={options.data?.defaultCurrency} cancel={() => setResolution(undefined)}
       submit={(action, parse, id) => submit(`${base}/records/${encodeURIComponent(id)}/${action === "closed" ? "close" : "reopen"}`,
         action, parse, id)} />}
   </CorePage>;

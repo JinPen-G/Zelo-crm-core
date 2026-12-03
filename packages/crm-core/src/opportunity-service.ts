@@ -15,14 +15,26 @@ import {
   ChangeCrmOpportunityStakeholderSchema, CrmOpportunityStakeholdersSchema,
   CrmOpportunityBoardQuerySchema, CrmOpportunityBoardSchema
 } from "./opportunity-contracts";
+import { CreateCrmOpportunityTaskSchema, ChangeCrmOpportunityTaskSchema, CrmOpportunityTaskSchema, CrmOpportunityTaskListQuerySchema,
+  CRM_MAX_PENDING_OPPORTUNITY_TASKS, type CrmOpportunityTask, type CrmOpportunityTaskPlanItem } from "./opportunity-task-contracts";
 import type { CrmCustomer } from "./customer-contracts";
 import type { CrmContact } from "./contact-contracts";
 import type { CrmContactPoint } from "./contact-point-contracts";
 import type { CrmCustomerExecutionRequest } from "./customer-ports";
 
 export type CrmOpportunityFieldAccess = CrmOpportunityAccessFields;
-export type CrmStoredOpportunityReceipt = { receipt: CrmOpportunityReceipt; fingerprint: string; actorId: string };
+export type CrmStoredOpportunityReceipt = { receipt: CrmOpportunityReceipt; fingerprint: string; actorId: string;
+  auditTask?: Pick<CrmOpportunityTask, "id" | "revision"> };
+export interface CrmOpportunityTasksUnit {
+  list(opportunityId: string, after: string | undefined, limit: number): Promise<CrmOpportunityTask[]>;
+  pending(opportunityId: string): Promise<CrmOpportunityTask[]>;
+  read(opportunityId: string, id: string): Promise<CrmOpportunityTask | undefined>;
+  insert(value: CrmOpportunityTask): Promise<void>;
+  resolve(value: CrmOpportunityTask, expectedRevision: number): Promise<void>;
+  saveDecision(opportunityId: string, closeId: string, plan: CrmOpportunityTaskPlanItem, revision: number, actorId: string): Promise<void>;
+}
 export interface CrmOpportunityUnit {
+  tasks?: CrmOpportunityTasksUnit;
   fields: CrmOpportunityFieldAccess;
   configuration(): Promise<{ pipeline: CrmPipeline; defaultCurrency: import("./contracts").CrmSettings["defaultCurrency"]; timeZone: string }>;
   pipeline(version: number): Promise<CrmPipeline>;
@@ -111,6 +123,27 @@ function stakeholderView(stakeholder: CrmOpportunityStakeholder,
       return active && point && !point.retiredAt && (point.contactId ?? null) === stakeholder.contactId
         ? { id, active: true as const, kind: point.kind, value: point.value } : { id, active: false as const };
     }) };
+}
+
+function requireTasks(unit: CrmOpportunityUnit) {
+  if (!unit.tasks) throw new CrmError("not_initialized", "当前宿主尚未装配商机待办");
+  return unit.tasks;
+}
+function resolveTask(task: CrmOpportunityTask, decision: "completed" | "cancelled", note: string,
+  actorId: string, now: string, closeId?: string): CrmOpportunityTask {
+  if (task.state !== "pending" || task.revision >= Number.MAX_SAFE_INTEGER)
+    throw new CrmError("revision_conflict", "该待办已变化，请重新读取");
+  return { ...task, state: decision, revision: task.revision + 1, updatedAt: now, resolution: { by: actorId, at: now, note, closeId } };
+}
+function planCurrentTasks(tasks: CrmOpportunityTask[], plan: CrmOpportunityTaskPlanItem[]) {
+  const choices = new Map(plan.map(choice => [choice.taskId, choice]));
+  if (plan.length !== tasks.length || choices.size !== tasks.length)
+    throw new CrmError("revision_conflict", "关单前须逐项处置当前未完待办");
+  return tasks.map(task => {
+    const choice = choices.get(task.id);
+    if (!choice || choice.expectedRevision !== task.revision) throw new CrmError("revision_conflict", "未完待办已变化，请重新预览");
+    return { task, choice };
+  });
 }
 
 export class CrmOpportunityService {
@@ -321,8 +354,55 @@ export class CrmOpportunityService {
     }, "business", "migrate");
   }
 
+  tasks(principal: CorePrincipal, customerId: string, id: string, input: unknown) {
+    const { after, limit } = CrmOpportunityTaskListQuerySchema.parse(input);
+    return this.run(principal, customerId, "read", async unit => {
+      await this.current(unit, id);
+      const found = await requireTasks(unit).list(id, after, limit + 1), rows = found.slice(0, limit);
+      return { rows, next: found.length > limit ? rows.at(-1)?.id : undefined };
+    }, "business", "tasks");
+  }
+  pendingTasks(principal: CorePrincipal, customerId: string, id: string) {
+    return this.run(principal, customerId, "read", async unit => {
+      const value = await this.current(unit, id);
+      this.requireOpen(value);
+      return { expectedRevision: value.revision, rows: await requireTasks(unit).pending(id) };
+    }, "business", "tasks");
+  }
+  createTask(principal: CorePrincipal, customerId: string, id: string, input: unknown) {
+    const command = CreateCrmOpportunityTaskSchema.parse(input);
+    return this.run(principal, customerId, "create", async unit => {
+      CrmIdSchema.parse(id);
+      const payload = [id, command], prior = await this.previous(unit, principal, customerId, command.operationId, "task_created", payload);
+      if (prior) return prior;
+      const value = await this.current(unit, id), tasks = requireTasks(unit);
+      if ((await tasks.pending(id)).length >= CRM_MAX_PENDING_OPPORTUNITY_TASKS)
+        throw new CrmError("state_conflict", "当前商机的未完待办已达到上限");
+      const now = this.clock().toISOString();
+      const task = CrmOpportunityTaskSchema.parse({ id: this.id(), customerId, opportunityId: id, assigneeId: principal.subjectId,
+        title: command.title, dueAt: command.dueAt, state: "pending", revision: 1, createdAt: now, updatedAt: now });
+      await tasks.insert(task);
+      return this.record(unit, principal, command.operationId, value, "task_created", payload, task);
+    }, "business", "task-create");
+  }
+  changeTask(principal: CorePrincipal, customerId: string, id: string, taskId: string, input: unknown) {
+    const command = ChangeCrmOpportunityTaskSchema.parse(input);
+    return this.run(principal, customerId, "update", async unit => {
+      CrmIdSchema.parse(id); CrmIdSchema.parse(taskId);
+      const payload = [id, taskId, command], prior = await this.previous(unit, principal, customerId, command.operationId, "task_resolved", payload);
+      if (prior) return prior;
+      const value = await this.current(unit, id), tasks = requireTasks(unit), task = await tasks.read(id, taskId);
+      if (!task) throw new CrmError("not_found", "待办不在当前商机范围");
+      if (task.revision !== command.expectedRevision) throw new CrmError("revision_conflict", "该待办已变化，请重新读取");
+      const changed = resolveTask(task, command.decision, command.note, principal.subjectId, this.clock().toISOString());
+      await tasks.resolve(changed, command.expectedRevision);
+      return this.record(unit, principal, command.operationId, value, "task_resolved", payload, changed);
+    }, "business", "task-process");
+  }
+
   close(principal: CorePrincipal, customerId: string, id: string, input: unknown) {
     const command = CloseCrmOpportunitySchema.parse(input);
+    const plan = command.taskPlan ?? [];
     const fileIds = command.outcome === "won" ? command.evidence.fileIds ?? [] : [];
     if (new Set(fileIds).size !== fileIds.length) throw new CrmError("state_conflict", "成交附件不能重复");
     return this.run(principal, customerId, "update", async unit => {
@@ -332,6 +412,7 @@ export class CrmOpportunityService {
       if (prior) return prior;
       const value = await this.current(unit, id, command.expectedRevision);
       this.requireOpen(value);
+      const resolutions = planCurrentTasks(unit.tasks ? await unit.tasks.pending(id) : [], plan);
       checkDate(command.date);
       const now = this.clock(), { timeZone } = await unit.configuration();
       const createdDate = value.createdLocalDate ?? tenantDate(new Date(value.createdAt), timeZone);
@@ -356,13 +437,20 @@ export class CrmOpportunityService {
         : { ...base, outcome: "lost", reason: command.reason, competitor: command.competitor, note: command.note });
       const changed: CrmOpportunityRecord = { ...value, revision, updatedAt: recordedAt, status: command.outcome, currentCloseId: closeId };
       await unit.saveClose(snapshot);
+      for (const { task, choice } of resolutions) {
+        const tasks = requireTasks(unit);
+        const next = choice.decision === "retain" ? task
+          : resolveTask(task, choice.decision, choice.note, principal.subjectId, recordedAt, closeId);
+        if (next !== task) await tasks.resolve(next, task.revision);
+        await tasks.saveDecision(id, closeId, choice, next.revision, principal.subjectId);
+      }
       if (fileIds.length) {
         if (!unit.retainCloseFiles) throw new CrmError("not_initialized", "当前宿主尚未装配成交附件");
         await unit.retainCloseFiles(principal, id, closeId, fileIds);
       }
       await unit.update(changed, value.revision);
       return this.record(unit, principal, command.operationId, changed, "closed", payload);
-    }, "business", fileIds.length ? "close-with-files" : "close");
+    }, "business", fileIds.length ? "close-with-files" : "close", plan.length > 0);
   }
   reopen(principal: CorePrincipal, customerId: string, id: string, input: unknown) {
     const command = ReopenCrmOpportunitySchema.parse(input);
@@ -441,10 +529,10 @@ export class CrmOpportunityService {
 
   private run<T>(principal: CorePrincipal, customerId: string, action: CrmCustomerExecutionRequest["action"],
     work: (unit: CrmOpportunityUnit) => Promise<T>, purpose: CrmCustomerExecutionRequest["purpose"] = "business",
-    opportunityLifecycle?: CrmCustomerExecutionRequest["opportunityLifecycle"]) {
+    opportunityLifecycle?: CrmCustomerExecutionRequest["opportunityLifecycle"], opportunityTaskPlan?: boolean) {
     CrmIdSchema.parse(customerId);
     if (principal.audience !== "operator") throw new CrmError("denied", "商机只接受租户后台身份");
-    return this.execution.run({ principal, action, mutation: action !== "read", purpose, opportunityLifecycle }, customerId, work);
+    return this.execution.run({ principal, action, mutation: action !== "read", purpose, opportunityLifecycle, opportunityTaskPlan }, customerId, work);
   }
   private async current(unit: CrmOpportunityUnit, id: string, revision?: number) {
     const value = await unit.read(CrmIdSchema.parse(id));
@@ -475,9 +563,10 @@ export class CrmOpportunityService {
     return original.receipt;
   }
   private async record(unit: CrmOpportunityUnit, principal: CorePrincipal, operationId: string, value: CrmOpportunityRecord,
-    action: CrmOpportunityReceipt["action"], payload: unknown) {
+    action: CrmOpportunityReceipt["action"], payload: unknown, task?: Pick<CrmOpportunityTask, "id" | "revision">) {
     const receipt = { opportunityId: value.id, customerId: value.customerId, operationId, action, revision: value.revision };
-    await unit.saveOriginal({ receipt, actorId: principal.subjectId, fingerprint: this.fingerprint(principal, value.customerId, action, payload) });
+    await unit.saveOriginal({ receipt, actorId: principal.subjectId, fingerprint: this.fingerprint(principal, value.customerId, action, payload),
+      ...(task ? { auditTask: { id: task.id, revision: task.revision } } : {}) });
     return receipt;
   }
 }

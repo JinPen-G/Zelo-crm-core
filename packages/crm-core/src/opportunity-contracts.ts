@@ -1,6 +1,8 @@
 /** 商机的正向金额使用十进制字符串，未填值与零值分开。 */
 import { z } from "zod";
 import { CrmIdSchema, CrmMemberIdSchema, CrmRevisionSchema } from "./contract-values";
+import { CrmOpportunityTaskPlanSchema } from "./opportunity-task-contracts";
+export * from "./opportunity-task-contracts";
 import { CrmFileIdSchema } from "./attachment-contracts";
 import { CrmCustomerNameSchema, CrmPartyKindSchema } from "./customer-contracts";
 import { CrmContactPointKindSchema, CrmContactPointSchema } from "./contact-point-contracts";
@@ -72,7 +74,7 @@ export const CrmOpportunityStakeholdersSchema = z.object({
 export const MoveCrmOpportunitySchema = existing.extend({
   stageId: CrmIdSchema, reason, probabilityOverride: probabilityOverride.optional()
 });
-const closeCommand = existing.extend({ date: CrmOpportunityDateSchema });
+const closeCommand = existing.extend({ date: CrmOpportunityDateSchema, taskPlan: CrmOpportunityTaskPlanSchema.optional() });
 export const CloseCrmOpportunitySchema = z.discriminatedUnion("outcome", [
   closeCommand.extend({ outcome: z.literal("won"), amount: CrmOpportunityAmountSchema, zeroReason: reason.optional(),
     evidence: z.object({ source: z.string().trim().min(1).max(120), description: reason,
@@ -161,7 +163,7 @@ export const CrmOpportunityCreateOptionsSchema = z.object({
 }).strict();
 export const CrmOpportunityReceiptSchema = z.object({
   opportunityId: CrmIdSchema, customerId: CrmIdSchema, operationId: CrmIdSchema, revision: CrmRevisionSchema,
-  action: z.enum(["created", "updated", "moved", "closed", "reopened", "migrated", "stakeholder_saved", "stakeholder_removed"])
+  action: z.enum(["created", "updated", "moved", "closed", "reopened", "migrated", "stakeholder_saved", "stakeholder_removed", "task_created", "task_resolved"])
 }).strict();
 export type CrmOpportunityReceipt = z.infer<typeof CrmOpportunityReceiptSchema>;
 export const CrmOpportunityReceiptLookupSchema = z.discriminatedUnion("status", [

@@ -9,6 +9,7 @@ import { CrmContactSchema } from "./contact-contracts";
 import type { CorePrincipal } from "@rental-os/core-contracts";
 import { readCrmFrozenAttachment, type CrmFileAssetReader } from "./attachment-runtime";
 import { CrmContactPointSchema } from "./contact-point-contracts";
+import { MysqlCrmOpportunityTasks } from "./opportunity-task-mysql";
 import { MysqlCrmCustomerRepository } from "./customer-mysql";
 import { createMysqlCrmRepository } from "./mysql";
 import { CrmOpportunityRecordSchema, CrmOpportunityStageEventSchema, CrmOpportunityReceiptSchema, CrmOpportunityCloseRecordSchema,
@@ -199,7 +200,7 @@ class MysqlOpportunityUnit implements CrmOpportunityUnit {
     const written = await this.tx.$executeRaw`INSERT INTO crm_opportunity_operations (tenant_id,operation_id,opportunity_id,actor_id,fingerprint,result)
       VALUES (${this.tenantId},${receipt.operationId},${receipt.opportunityId},${actorId},${fingerprint},${JSON.stringify(receipt)})`;
     if (written !== 1) throw new CrmError("state_conflict", "未能保存商机原操作");
-    await this.audit({ actorId, fingerprint, receipt });
+    await this.audit({ actorId, fingerprint, receipt, auditTask: original.auditTask });
   }
 }
 
@@ -278,9 +279,9 @@ export function createMysqlCrmOpportunityExecution<Tx extends PlatformCoreTransa
       throw new CrmError("not_found", "客户不在当前可操作的商机范围");
     if (customer.archived && (request.mutation || request.opportunityLifecycle === "migration-preview")) throw new CrmError("state_conflict", "已归档客户不能修改商机");
     const unit = new MysqlOpportunityUnit(tx, lease.tenantId, customer, lease.userId, fields,
-      ({ actorId, receipt, fingerprint }) => input.audit.recordCoreBusinessReceipt(tx, {
-        tenantId: lease.tenantId, userId: actorId, coreId: CRM_CORE_ID, targetType: "crm-opportunity", targetId: receipt.opportunityId,
-        operationId: receipt.operationId, revision: receipt.revision, fingerprint, state: receipt.action
+      ({ actorId, receipt, fingerprint, auditTask }) => input.audit.recordCoreBusinessReceipt(tx, {
+        tenantId: lease.tenantId, userId: actorId, coreId: CRM_CORE_ID, targetType: auditTask ? "crm-task" : "crm-opportunity", targetId: auditTask?.id ?? receipt.opportunityId,
+        operationId: receipt.operationId, revision: auditTask?.revision ?? receipt.revision, fingerprint, state: receipt.action
       }));
     const attachmentAssets = input.attachmentAssets;
     const retainCloseFiles = attachmentAssets && request.opportunityLifecycle === "close-with-files"
@@ -294,7 +295,8 @@ export function createMysqlCrmOpportunityExecution<Tx extends PlatformCoreTransa
         }
       }
       : undefined;
-    const result = await work(Object.assign(unit, { retainCloseFiles }));
+    const tasks = new MysqlCrmOpportunityTasks(tx, lease.tenantId, customerId, lease.userId);
+    const result = await work(Object.assign(unit, { retainCloseFiles, tasks }));
     await lease.revalidate();
     return result;
   }, { isolationLevel: "ReadCommitted" }) };

@@ -5,6 +5,8 @@ import { CrmCurrencySchema } from "@rental-os/crm-core/contracts";
 import { CloseCrmOpportunitySchema, ReopenCrmOpportunitySchema,
   type CrmOpportunityDetailSchema } from "@rental-os/crm-core/opportunity-contracts";
 import type { z } from "zod";
+import { CrmCloseTasks } from "./opportunity-tasks";
+import type { CrmOpportunityTaskPlanItem } from "@rental-os/crm-core/opportunity-contracts";
 import { CrmEvidencePicker } from "./opportunity-evidence";
 
 type Detail = z.infer<typeof CrmOpportunityDetailSchema>;
@@ -12,10 +14,12 @@ type Currency = z.infer<typeof CrmCurrencySchema>;
 export type CrmResolutionDraft = { kind: "won" | "lost" | "reopen"; detail: Detail };
 export type SubmitCrmResolution = (action: "closed" | "reopened", parse: (operationId: string) => unknown, id: string) => Promise<void>;
 
-export function CrmOpportunityResolution({ draft, disabled, initialCurrency, canReadAttachments, submit, cancel }: {
-  draft: CrmResolutionDraft; disabled: boolean; initialCurrency?: Currency; canReadAttachments: boolean; submit: SubmitCrmResolution; cancel(): void;
+export function CrmOpportunityResolution({ draft, disabled, initialCurrency, canReadAttachments, canReadTasks, canProcessTasks, recordPath, submit, cancel }: {
+  draft: CrmResolutionDraft; disabled: boolean; initialCurrency?: Currency; canReadAttachments: boolean; canReadTasks: boolean; canProcessTasks: boolean; recordPath: string;
+  submit: SubmitCrmResolution; cancel(): void;
 }) {
   const record = draft.detail.opportunity;
+  const [taskPlan, setTaskPlan] = useState<CrmOpportunityTaskPlanItem[]>();
   const [fileIds, setFileIds] = useState<string[]>([]);
   const [date, setDate] = useState(draft.detail.today), [amount, setAmount] = useState("");
   const [currency, setCurrency] = useState(record.expectedAmount?.currency ?? initialCurrency);
@@ -25,13 +29,14 @@ export function CrmOpportunityResolution({ draft, disabled, initialCurrency, can
   const [stageId, setStageId] = useState<string>(), [basis, setBasis] = useState<"correction" | "resumed_purchase">();
   const zero = /^0(?:\.0{1,2})?$/.test(amount.trim());
   const common = { expectedRevision: record.revision };
+  const closing = { ...common, taskPlan: taskPlan?.length ? taskPlan : undefined };
   const action = draft.kind === "reopen" ? "reopened" : "closed";
   const schema = draft.kind === "reopen" ? ReopenCrmOpportunitySchema : CloseCrmOpportunitySchema;
   const payload = draft.kind === "reopen" ? { ...common, closeId: record.currentCloseId, stageId, basis, reason,
     expectedPipelineVersion: draft.detail.currentPipeline.version }
-    : draft.kind === "won" ? { ...common, date, outcome: "won", amount: { value: amount.trim(), currency },
+    : draft.kind === "won" ? { ...closing, date, outcome: "won", amount: { value: amount.trim(), currency },
       zeroReason: zero ? reason : undefined, evidence: { source, description, verification, fileIds: fileIds.length ? fileIds : undefined } }
-      : { ...common, date, outcome: "lost", reason, competitor: competitor.trim() || undefined, note: note.trim() || undefined };
+      : { ...closing, date, outcome: "lost", reason, competitor: competitor.trim() || undefined, note: note.trim() || undefined };
   const valid = schema.safeParse({ ...payload, operationId: "check" }).success;
   return <section>
     <h2>{draft.kind === "won" ? "标记赢单" : draft.kind === "lost" ? "标记失单" : "重开商机"}</h2>
@@ -63,7 +68,10 @@ export function CrmOpportunityResolution({ draft, disabled, initialCurrency, can
     </>}
     {(draft.kind !== "won" || zero) && <label>{draft.kind === "lost" ? "失单原因" : draft.kind === "reopen" ? "重开原因" : "零金额成交原因"}
       <Input value={reason} maxLength={240} disabled={disabled} onChange={event => setReason(event.target.value)} /></label>}
-    <Button type="primary" disabled={disabled || !valid || (!canReadAttachments && fileIds.length > 0)}
+    {draft.kind !== "reopen" && canReadTasks && <CrmCloseTasks recordPath={recordPath} revision={record.revision}
+      canProcess={canProcessTasks} disabled={disabled} onPlan={setTaskPlan} />}
+    <Button type="primary" disabled={disabled || !valid || (!canReadAttachments && fileIds.length > 0)
+      || (draft.kind !== "reopen" && (canReadTasks && taskPlan === undefined || !canProcessTasks && Boolean(taskPlan?.length)))}
       onClick={() => void submit(action, operationId => schema.parse({ ...payload, operationId }), record.id)}>
       {draft.kind === "reopen" ? "确认重开" : "确认关闭"}
     </Button>

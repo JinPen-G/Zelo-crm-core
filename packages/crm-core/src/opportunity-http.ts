@@ -9,6 +9,9 @@ import {
   CrmOpportunityStakeholdersSchema, ChangeCrmOpportunityStakeholderSchema, CrmOpportunityBoardQuerySchema, CrmOpportunityBoardSchema
 } from "./opportunity-contracts";
 
+import { ChangeCrmOpportunityTaskSchema, CreateCrmOpportunityTaskSchema, CrmOpportunityPendingTasksSchema,
+  CrmOpportunityTaskListQuerySchema, CrmOpportunityTaskListSchema } from "./opportunity-task-contracts";
+
 const customer = z.object({ customerId: CrmIdSchema }).strict();
 const opportunity = customer.extend({ opportunityId: CrmIdSchema });
 const base = "customers/:customerId/opportunities";
@@ -40,6 +43,16 @@ export const CRM_OPPORTUNITY_HTTP = {
     summary: "预览本笔商机的流程版本迁移及进入条件", body: PreviewCrmOpportunityMigrationSchema, response: CrmOpportunityMigrationPreviewSchema },
   opportunityMigrate: { ...write, permission: "migrate", path: `${base}/records/:opportunityId/migrate`, params: opportunity,
     summary: "按原预览和当前商机修订迁移流程版本", body: MigrateCrmOpportunitySchema, response: CrmOpportunityReceiptSchema },
+  opportunityTasks: { ...read, resource: "task", method: "POST", path: `${base}/records/:opportunityId/tasks/query`, params: opportunity,
+    summary: "读取商机主关联的待办及处置状态", body: CrmOpportunityTaskListQuerySchema, response: CrmOpportunityTaskListSchema },
+  opportunityPendingTasks: { ...read, resource: "task", method: "GET", path: `${base}/records/:opportunityId/tasks/pending`, params: opportunity,
+    summary: "预览关单要逐项处置的未完待办", response: CrmOpportunityPendingTasksSchema },
+  opportunityTaskCreate: { ...write, resource: "task", permission: "create", startsNewBusiness: true,
+    path: `${base}/records/:opportunityId/tasks`, params: opportunity,
+    summary: "在当前商机下新建本人待办", body: CreateCrmOpportunityTaskSchema, response: CrmOpportunityReceiptSchema },
+  opportunityTaskChange: { ...write, resource: "task", permission: "process",
+    path: `${base}/records/:opportunityId/tasks/:taskId/resolve`, params: opportunity.extend({ taskId: CrmIdSchema }),
+    summary: "记录商机待办的完成或取消", body: ChangeCrmOpportunityTaskSchema, response: CrmOpportunityReceiptSchema },
   opportunityClose: { ...write, permission: "close", path: `${base}/records/:opportunityId/close`, params: opportunity,
     summary: "关闭商机并冻结赢单或失单原结果", body: CloseCrmOpportunitySchema, response: CrmOpportunityReceiptSchema },
   opportunityReopen: { ...write, permission: "reopen", path: `${base}/records/:opportunityId/reopen`, params: opportunity,
