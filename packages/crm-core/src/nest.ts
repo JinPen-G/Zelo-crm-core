@@ -15,6 +15,7 @@ import { CrmManualActivityService } from "./manual-activity-service";
 import { CrmCustomerTaskService } from "./customer-task-service";
 import { CrmCustomerHistoryService } from "./customer-history-service";
 import { CrmCustomerHandoffService } from "./customer-handoff-service";
+import { CrmLeadService } from "./lead-service";
 import { CrmTimelineService } from "./timeline-service";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { finished } from "node:stream/promises";
@@ -30,6 +31,7 @@ export interface CrmHttpApplication { service: CrmSettingsService; customers: Cr
   customerTasks?: CrmCustomerTaskService;
   customerHistory?: CrmCustomerHistoryService;
   customerHandoff?: CrmCustomerHandoffService;
+  leads?: CrmLeadService;
   reminderInbox?: ReturnType<typeof import("./task-reminder-mysql").createMysqlCrmTaskReminderInbox>;
   timeline: Pick<CrmTimelineService<never>, "list" | "recordService" | "createFollowUp" | "receipt">; principals: CrmPrincipalAccessor }
 const principalToken = Symbol("crm.principal"), applicationToken = Symbol("crm.application"), attachmentToken = Symbol("crm.attachments");
@@ -58,7 +60,64 @@ export class CrmController {
     @Inject(CrmCustomerTaskService) private readonly customerTasks: CrmCustomerTaskService | null = null,
     @Inject(CrmCustomerHistoryService) private readonly customerHistory: CrmCustomerHistoryService | null = null,
     @Inject(reminderInboxToken) private readonly reminderInbox: CrmHttpApplication["reminderInbox"] | null = null,
-    @Inject(CrmCustomerHandoffService) private readonly customerHandoff: CrmCustomerHandoffService | null = null) {}
+    @Inject(CrmCustomerHandoffService) private readonly customerHandoff: CrmCustomerHandoffService | null = null,
+    @Inject(CrmLeadService) private readonly leads: CrmLeadService | null = null) {}
+  private leadRuntime() {
+    if (!this.leads) throw new ServiceUnavailableException("当前宿主未装配线索");
+    return this.leads;
+  }
+  @Get(CRM_HTTP.leadOptions.path)
+  leadOptions() { return this.invoke(who => this.leadRuntime().options(who)); }
+  @Post(CRM_HTTP.leadList.path) @HttpCode(200)
+  leadList(@Body() body: unknown) { return this.invoke(who => this.leadRuntime().list(who, body)); }
+  @Post(CRM_HTTP.leadPool.path) @HttpCode(200)
+  leadPool(@Body() body: unknown) { return this.invoke(who => this.leadRuntime().pool(who, body)); }
+  @Get(CRM_HTTP.leadRead.path)
+  leadRead(@Param() params: unknown) {
+    return this.invoke(who => this.leadRuntime().read(who, CRM_HTTP.leadRead.params.parse(params).leadId));
+  }
+  @Post(CRM_HTTP.leadHistory.path) @HttpCode(200)
+  leadHistory(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.leadRuntime().history(who, CRM_HTTP.leadHistory.params.parse(params).leadId, body));
+  }
+  @Post(CRM_HTTP.leadCreate.path) @HttpCode(200)
+  leadCreate(@Body() body: unknown) { return this.invoke(who => this.leadRuntime().create(who, body)); }
+  @Post(CRM_HTTP.leadUpdate.path) @HttpCode(200)
+  leadUpdate(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.leadRuntime().update(who, CRM_HTTP.leadUpdate.params.parse(params).leadId, body));
+  }
+  @Post(CRM_HTTP.leadFollow.path) @HttpCode(200)
+  leadFollow(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.leadRuntime().follow(who, CRM_HTTP.leadFollow.params.parse(params).leadId, body));
+  }
+  @Post(CRM_HTTP.leadInvalidate.path) @HttpCode(200)
+  leadInvalidate(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.leadRuntime().invalidate(who, CRM_HTTP.leadInvalidate.params.parse(params).leadId, body));
+  }
+  @Post(CRM_HTTP.leadRestore.path) @HttpCode(200)
+  leadRestore(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.leadRuntime().restore(who, CRM_HTTP.leadRestore.params.parse(params).leadId, body));
+  }
+  @Post(CRM_HTTP.leadAssign.path) @HttpCode(200)
+  leadAssign(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.leadRuntime().assign(who, CRM_HTTP.leadAssign.params.parse(params).leadId, body));
+  }
+  @Post(CRM_HTTP.leadReturnPool.path) @HttpCode(200)
+  leadReturnPool(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.leadRuntime().returnPool(who, CRM_HTTP.leadReturnPool.params.parse(params).leadId, body));
+  }
+  @Post(CRM_HTTP.leadClaim.path) @HttpCode(200)
+  leadClaim(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.leadRuntime().claim(who, CRM_HTTP.leadClaim.params.parse(params).leadId, body));
+  }
+  @Post(CRM_HTTP.leadCandidates.path) @HttpCode(200)
+  leadCandidates(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.leadRuntime().candidates(who, CRM_HTTP.leadCandidates.params.parse(params).leadId, body));
+  }
+  @Get(CRM_HTTP.leadReceipt.path)
+  leadReceipt(@Param() params: unknown) {
+    return this.invoke(who => this.leadRuntime().receipt(who, CRM_HTTP.leadReceipt.params.parse(params).operationId));
+  }
   private handoffRuntime() {
     if (!this.customerHandoff) throw new ServiceUnavailableException("当前宿主未装配客户交接");
     return this.customerHandoff;
@@ -572,7 +631,7 @@ export class CrmHttpModule {
     timeline: CrmHttpApplication["timeline"], contacts?: CrmContactService, contactPoints?: CrmContactPointService, attachments?: CrmAttachmentRuntime,
     customerAccess?: CrmCustomerAccessService, opportunities?: CrmOpportunityService, manualActivities?: CrmManualActivityService,
     customerTasks?: CrmCustomerTaskService, customerHistory?: CrmCustomerHistoryService, reminderInbox?: CrmHttpApplication["reminderInbox"],
-    customerHandoff?: CrmCustomerHandoffService): DynamicModule {
+    customerHandoff?: CrmCustomerHandoffService, leads?: CrmLeadService): DynamicModule {
     return { module: CrmHttpModule, controllers: [CrmController], providers: [
       { provide: CrmSettingsService, useValue: service }, { provide: principalToken, useValue: principals },
       { provide: CrmCustomerService, useValue: customers }, { provide: CrmTimelineService, useValue: timeline },
@@ -583,7 +642,7 @@ export class CrmHttpModule {
       { provide: CrmManualActivityService, useValue: manualActivities ?? null },
       { provide: CrmCustomerTaskService, useValue: customerTasks ?? null },
       { provide: CrmCustomerHistoryService, useValue: customerHistory ?? null }, { provide: reminderInboxToken, useValue: reminderInbox ?? null },
-      { provide: CrmCustomerHandoffService, useValue: customerHandoff ?? null }
+      { provide: CrmCustomerHandoffService, useValue: customerHandoff ?? null }, { provide: CrmLeadService, useValue: leads ?? null }
     ] };
   }
   static registerFactory(options: { imports?: ModuleMetadata["imports"] } & Pick<FactoryProvider<CrmHttpApplication>, "inject" | "useFactory">): DynamicModule {
@@ -600,6 +659,7 @@ export class CrmHttpModule {
       { provide: CrmCustomerTaskService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.customerTasks ?? null },
       { provide: CrmCustomerHistoryService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.customerHistory ?? null },
       { provide: CrmCustomerHandoffService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.customerHandoff ?? null },
+      { provide: CrmLeadService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.leads ?? null },
       { provide: reminderInboxToken, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.reminderInbox ?? null },
       { provide: CrmTimelineService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.timeline },
       { provide: principalToken, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.principals }

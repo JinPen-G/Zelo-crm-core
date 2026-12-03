@@ -43,8 +43,12 @@ import { lockCrmServiceMember } from "./collaboration-services";
 import { createMysqlCrmTaskReminderGeneration, createMysqlCrmTaskReminderInbox } from "./task-reminder-mysql";
 import { CrmCustomerHandoffService } from "./customer-handoff-service";
 import { createMysqlCrmCustomerHandoffExecution } from "./customer-handoff-mysql";
+import { CrmLeadService } from "./lead-service";
+import { createMysqlCrmLeadExecution } from "./lead-mysql";
+import { createCrmLeadAuthority } from "./lead-platform";
 
 export interface CrmPlatformHost<Tx extends PlatformCoreTransaction> {
+  leads: CrmLeadService;
   opportunities: CrmOpportunityService;
   manualActivities: CrmManualActivityService;
   customerTasks: CrmCustomerTaskService;
@@ -186,6 +190,9 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
     return configuration;
   }, { isolationLevel: "ReadCommitted" });
   const customerAuthority = createCrmCustomerAuthority({ principals, access, audit: input.audit });
+  const leadAuthority = createCrmLeadAuthority({ principals, access });
+  const leads = new CrmLeadService(createMysqlCrmLeadExecution({ database: input.database, users: input.users,
+    access, audit: input.audit, authorize: leadAuthority.authorize }));
   const customerHandoff = new CrmCustomerHandoffService(createMysqlCrmCustomerHandoffExecution({
     database: input.database, users: input.users, access, audit: input.audit,
     authorize: (tx, request) => customerAuthority.authorize(tx, { ...request, action: "read", mutation: false, customerHandoff: true })
@@ -254,7 +261,7 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
       operationId: result.operationId, revision: result.revision, fingerprint, state: result.action
     })
   }));
-  return { service: new CrmSettingsService(execution), customers, opportunities, manualActivities, customerTasks, customerHistory,
+  return { service: new CrmSettingsService(execution), customers, leads, opportunities, manualActivities, customerTasks, customerHistory,
     reminderGeneration, reminderInbox, customerAccess, customerHandoff, contacts, contactPoints, timeline, collaborationObjects: timelineAuthority.objects,
     async authorizeAttachment(tx, principal, scope, action) {
       if (scope.objectType === "activity") {

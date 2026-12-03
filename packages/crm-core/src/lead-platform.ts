@@ -1,0 +1,65 @@
+/** 线索复用原身份、成员、准入与绑定。公海及租户范围分别需要显式权限，不继承客户共享。 */
+import { isCoreVersionSupported, MemberCoreAssignmentSchema, type CoreBinding } from "@rental-os/core-contracts";
+import { PlatformCoreAccess, type PlatformCoreTransaction } from "@rental-os/platform-core-host";
+import { PlatformPrincipalAuthority } from "@rental-os/platform-server/principal";
+import { hasEffectivePermission } from "@rental-os/platform-server/permission-match";
+import type { SystemUserRow } from "@rental-os/platform-contracts";
+import { CRM_CORE_ID, CRM_DATA_READABLE, CrmError } from "./contracts";
+import type { CrmLeadAccess, CrmLeadRequest } from "./lead-ports";
+
+export function createCrmLeadAuthority<Tx extends PlatformCoreTransaction>(input: {
+  principals: PlatformPrincipalAuthority<Tx>; access: PlatformCoreAccess<Tx>;
+}) {
+  return { async authorize(tx: Tx, request: CrmLeadRequest): Promise<CrmLeadAccess & { revalidate(): Promise<void> }> {
+    if (request.principal.audience !== "operator" || request.purpose === "original_receipt" && request.action !== "read")
+      throw new CrmError("denied", "线索动作与原身份或收据用途不一致");
+    const actions = ["read", "create", "update", "follow", "invalidate", "restore", "assign", "return-pool", "pool-read", "claim"];
+    if (!actions.includes(request.action) || !["business", "original_receipt"].includes(request.purpose))
+      throw new CrmError("denied", "线索动作未登记");
+    const lease = await input.principals.lock(tx, request.principal, request.principal.tenantId);
+    const explicit = (user: SystemUserRow, action: string) => user.permissions.includes(`crm:lead:${action}`);
+    const effective = (user: SystemUserRow, action: string) => hasEffectivePermission(user.permissions, `crm:lead:${action}`);
+    const flags = (user: SystemUserRow): CrmLeadAccess => {
+      const readTenant = user.dataScope === "all" && explicit(user, "read-tenant"), assign = explicit(user, "assign");
+      return { tenantId: user.tenantId, userId: user.id, readTenant, assign, assignTenant: readTenant && assign && explicit(user, "assign-tenant"),
+        readPool: explicit(user, "pool-read"), claim: explicit(user, "pool-read") && explicit(user, "claim")
+          && effective(user, "update") && effective(user, "follow"), returnPool: explicit(user, "return-pool") };
+    };
+    const permissions = (user: SystemUserRow) => {
+      if (!effective(user, "read")) return false;
+      if (["assign", "claim", "pool-read", "return-pool"].includes(request.action) && !explicit(user, request.action)) return false;
+      if (!effective(user, request.action) || request.action === "restore" && !explicit(user, "assign")) return false;
+      return request.action !== "claim" || flags(user).claim;
+    };
+    let binding: CoreBinding | undefined;
+    const verify = async (again: boolean) => {
+      const user = await lease.revalidate();
+      if (user.isSaasAdmin || !["own", "all"].includes(user.dataScope) || !permissions(user))
+        throw new CrmError("denied", "当前账号缺少线索操作权限或可用范围");
+      if (request.purpose === "business") {
+        await input.access.requireMember(tx, user, CRM_CORE_ID);
+        await input.access.requireBusinessAdmission(tx, CRM_CORE_ID);
+        if (request.action === "create") await input.access.requireNewBusiness(tx, user.tenantId);
+      } else {
+        const [row] = await tx.$queryRaw<Array<{ state: string; revision: number | bigint; operationId: string }>>`
+          SELECT state,revision,operation_id AS operationId FROM platform_member_core_assignments
+          WHERE tenant_id=${user.tenantId} AND core_id=${CRM_CORE_ID} AND user_id=${user.id} FOR UPDATE`;
+        const assignment = row && MemberCoreAssignmentSchema.parse({ ...row, revision: Number(row.revision),
+          tenantId: user.tenantId, userId: user.id, coreId: CRM_CORE_ID });
+        if (!assignment || assignment.state !== "assigned") throw new CrmError("denied", "当前成员不能核对 CRM 线索原结果");
+      }
+      const current = await input.access.binding(tx, { coreId: CRM_CORE_ID, tenantId: user.tenantId });
+      if (!current || current.container || !isCoreVersionSupported(current.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.20" })
+        || again && (!binding || binding.bindingId !== current.bindingId || binding.revision !== current.revision || binding.dataVersion !== current.dataVersion))
+        throw new CrmError("denied", "当前 CRM 绑定尚未提供线索数据或已经变化");
+      binding = current;
+      const final = await lease.revalidate();
+      if (final.isSaasAdmin || final.dataScope !== user.dataScope || !permissions(final)) throw new CrmError("denied", "线索授权已变化");
+      return flags(final);
+    };
+    const access = await verify(false);
+    return { ...access, revalidate: async () => {
+      if (JSON.stringify(await verify(true)) !== JSON.stringify(access)) throw new CrmError("denied", "线索范围已变化，请重新读取");
+    } };
+  } };
+}
