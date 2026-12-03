@@ -33,6 +33,7 @@ export interface CrmCustomerExecutionRequest {
   taskProcess?: boolean;
   customerHistory?: boolean;
   taskReminderInbox?: boolean;
+  activityAttachment?: boolean;
 }
 export interface CrmCustomerExecution {
   run<T>(request: CrmCustomerExecutionRequest, work: (store: CrmCustomerRepository, access: CrmCustomerAccess) => Promise<T>): Promise<T>;

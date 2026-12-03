@@ -11,7 +11,7 @@ import { ServiceUnavailableException } from "@nestjs/common";
 import {
   BeginCrmAttachmentSchema, CompleteCrmAttachmentSchema, CrmAttachmentSchema, CrmAttachmentScopeSchema, CrmAttachmentSessionSchema,
   CrmAttachmentListQuerySchema, CrmAttachmentListSchema, CrmAttachmentDetachReceiptSchema, CrmFileIdSchema,
-  CRM_ATTACHMENT_SCENES, DetachCrmAttachmentSchema, CrmOpportunityEvidenceScopeSchema, CrmOpportunityEvidenceListSchema,
+  CRM_ATTACHMENT_SCENES, DetachCrmAttachmentSchema, CrmOpportunityEvidenceScopeSchema, CrmOpportunityEvidenceListSchema, CrmActivityAttachmentHistorySchema,
   type CrmAttachmentScope, type CrmOpportunityEvidenceScope
 } from "./attachment-contracts";
 import { CRM_CORE_ID, CrmError, CrmIdSchema } from "./contracts";
@@ -160,9 +160,14 @@ export function createCrmAttachmentRuntime<Tx extends TxWithFiles>(input: CrmAtt
   let reads = 0;
 
   async function download(principal: CorePrincipal, scope: CrmAttachmentScope, fileId: string,
-    deliver: (bytes: Buffer, display: ReturnType<typeof project>) => Promise<void>, history?: CrmOpportunityEvidenceScope) {
+    deliver: (bytes: Buffer, display: ReturnType<typeof project>) => Promise<void>, history?: CrmOpportunityEvidenceScope | "activity") {
     const checkedAsset = async (tx: Tx) => {
       if (!history) return readAsset(tx, principal, scope, fileId);
+      if (history === "activity") {
+        const original = await binding(tx, principal.tenantId, scope, fileId);
+        if (scope.objectType !== "activity" || !original) throw new CrmError("not_found", "活动附件原关联不可读");
+        return readAsset(tx, principal, scope, fileId, original.contentHash);
+      }
       const rows = await readEvidence(tx, principal.tenantId, history, fileId);
       if (rows.length !== 1 || rows[0].fileId !== fileId) throw new CrmError("not_found", "附件并非该关闭结果的原依据");
       return readAsset(tx, principal, scope, fileId, rows[0].contentHash);
@@ -194,7 +199,8 @@ export function createCrmAttachmentRuntime<Tx extends TxWithFiles>(input: CrmAtt
           || requestFingerprint(current.display) !== requestFingerprint(original.display)
           || frozenFileContentHash(current.asset, config) !== original.row.contentHash)
           throw new CrmError("state_conflict", "读取期间附件依据已变化");
-        await audit(tx, principal, scope, fileId, randomUUID(), history ? "evidence_downloaded" : "downloaded", history?.closeId);
+        await audit(tx, principal, scope, fileId, randomUUID(), history ? "evidence_downloaded" : "downloaded",
+          typeof history === "object" ? history.closeId : undefined);
         await lease.revalidate();
         return current.display;
       });
@@ -292,12 +298,33 @@ export function createCrmAttachmentRuntime<Tx extends TxWithFiles>(input: CrmAtt
         return CrmOpportunityEvidenceListSchema.parse({ rows });
       });
     },
+    activityHistory(principal: CorePrincipal, activityId: string, value: unknown) {
+      const scope = { objectType: "activity" as const, objectId: CrmIdSchema.parse(activityId) };
+      const query = CrmAttachmentListQuerySchema.parse(value);
+      return input.files.transaction(async tx => {
+        const lease = await input.authorize(tx, principal, scope, "read");
+        const references = await tx.$queryRaw<Array<{ fileId: string; contentHash: string }>>`
+          SELECT file_asset_id AS fileId,content_hash AS contentHash FROM crm_attachment_bindings
+          WHERE tenant_id=${principal.tenantId} AND object_type='activity' AND object_id=${scope.objectId}
+            AND file_asset_id>${query.after ?? ""} ORDER BY file_asset_id LIMIT ${query.limit + 1}`;
+        const rows = [];
+        for (const { fileId, contentHash } of references.slice(0, query.limit)) {
+          const { row, display } = await readAsset(tx, principal, scope, fileId, contentHash);
+          rows.push({ ...display, attachedAt: row.attachedAt, detachedAt: row.detachedAt ?? undefined });
+        }
+        await lease.revalidate();
+        return CrmActivityAttachmentHistorySchema.parse({ rows, next: references.length > query.limit ? rows.at(-1)?.fileAssetId : undefined });
+      });
+    },
     download(principal: CorePrincipal, target: unknown, fileId: string, deliver: Parameters<typeof download>[3]) {
       return download(principal, CrmAttachmentScopeSchema.parse(target), fileId, deliver);
     },
     downloadEvidence(principal: CorePrincipal, value: unknown, fileId: string, deliver: Parameters<typeof download>[3]) {
       const target = CrmOpportunityEvidenceScopeSchema.parse(value);
       return download(principal, opportunityScope(target), fileId, deliver, target);
+    },
+    downloadActivityHistory(principal: CorePrincipal, activityId: string, fileId: string, deliver: Parameters<typeof download>[3]) {
+      return download(principal, { objectType: "activity", objectId: CrmIdSchema.parse(activityId) }, fileId, deliver, "activity");
     }
   };
 }

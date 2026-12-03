@@ -59,7 +59,7 @@ export function createCrmManifest(source: CoreManifest["source"]): CoreManifest 
     requires: [],
     assets: ["package.json", "admin/customers.tsx", "admin/customer-access.tsx", "admin/contacts.tsx", "admin/contact-points.tsx",
       "admin/timeline.tsx", "admin/customer-history.tsx", "admin/manual-activities.tsx", "admin/customer-tasks.tsx",
-      "admin/task-reminders.tsx", "admin/task-schedule-time.ts",
+      "admin/task-reminders.tsx", "admin/task-schedule-time.ts", "admin/activity-attachments.tsx",
       "admin/pipeline-settings.tsx", "admin/opportunities.tsx", "admin/opportunity-resolution.tsx", "admin/opportunity-evidence.tsx", "admin/opportunity-tasks.tsx", "admin/opportunity-migration.tsx", "admin/opportunity-stakeholders.tsx", "admin/opportunity-board.tsx", "admin/opportunity-board.css", ...modules.map(name => `dist/${name}.js`),
       ...["index", ...modules].map(name => `dist/${name}.d.ts`)]
   });

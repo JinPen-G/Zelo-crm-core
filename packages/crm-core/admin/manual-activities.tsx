@@ -13,6 +13,7 @@ import { CRM_CORE_ID, CrmCustomerSchema, CrmIdSchema, ChangeCrmManualActivitySch
   CrmManualActivityReceiptSchema, CrmManualActivityReceiptLookupSchema, type CrmManualActivity,
   type CrmManualActivityVersion, type CrmManualActivityScope, type CrmManualActivityReceipt } from "@rental-os/crm-core/contracts";
 import { CrmOpportunityDetailSchema } from "@rental-os/crm-core/opportunity-contracts";
+import { CrmActivityAttachments } from "./activity-attachments";
 
 const readPermissions = [{ resource: "customer", action: "read" }, { resource: "activity", action: "read" }];
 const storage = () => { try { return window.localStorage; } catch { return undefined; } };
@@ -64,6 +65,7 @@ function ManualActivities({ scope, customerId, tenantId, userId }: {
   const [draft, setDraft] = useState<Draft>(), [confirmed, setConfirmed] = useState<CrmManualActivityReceipt>();
   const [before, setBefore] = useState<{ occurredAt: string; id: string }>(), [includeRevoked, setIncludeRevoked] = useState(false);
   const [includeArchived, setIncludeArchived] = useState(false), [selected, setSelected] = useState<string>(), [historyBefore, setHistoryBefore] = useState<number>();
+  const [attachmentOf, setAttachmentOf] = useState<string>();
   const [form] = Form.useForm<Values>(), active = useRef(false);
   useLayoutEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   useEffect(() => {
@@ -71,6 +73,7 @@ function ManualActivities({ scope, customerId, tenantId, userId }: {
     window.addEventListener("storage", sync); return () => window.removeEventListener("storage", sync);
   }, [journalKey]);
   const can = (action: string) => host.canAccess(CRM_CORE_ID, [{ resource: "activity", action }]);
+  const canReadAttachments = host.canAccess(CRM_CORE_ID, [{ resource: "attachment", action: "read" }]);
   const context = useQuery({ queryKey: [...pageKey, "parent"], retry: false, refetchOnWindowFocus: false, meta: { liveRefresh: false },
     queryFn: async ({ signal }) => {
       const customer = CrmCustomerSchema.parse(await request(`/customers/${encodeURIComponent(customerId)}`, { signal }));
@@ -88,6 +91,8 @@ function ManualActivities({ scope, customerId, tenantId, userId }: {
       if (page.rows.some(row => !sameScope(row.scope, scope))) throw Error("CRM activity scope mismatch");
       return page;
     } });
+  const attachmentActivity = !context.isError && !query.isError && canReadAttachments
+    ? query.data?.rows.find(row => row.id === attachmentOf) : undefined;
   const history = useQuery({ queryKey: [...pageKey, "history", selected, historyBefore], enabled: Boolean(selected) && context.isSuccess,
     retry: false, refetchOnWindowFocus: false, meta: { liveRefresh: false }, queryFn: async ({ signal }) => {
       const page = CrmManualActivityHistorySchema.parse(await request(`${base}/records/${encodeURIComponent(selected!)}/history`, {
@@ -192,6 +197,8 @@ function ManualActivities({ scope, customerId, tenantId, userId }: {
             { title: text("状态", "Status"), render: (_, row) => <DataTableStatus tone={row.revoked ? "neutral" : "success"}>{row.revoked ? text("已撤销", "Revoked") : text("有效", "Active")}</DataTableStatus> },
             { title: text("操作", "Actions"), render: (_, row) => <>
               <Button disabled={busy || Boolean(draft)} onClick={() => { setSelected(row.id); setHistoryBefore(undefined); }}>{text("版本历史", "History")}</Button>
+              {canReadAttachments && <Button disabled={busy || Boolean(draft) || query.isFetching}
+                onClick={() => setAttachmentOf(row.id)}>{text("附件", "Attachments")}</Button>}
               {!row.revoked && !context.data?.archived && can("update") && <>
                 <Button disabled={disabled || Boolean(draft) || query.isFetching} onClick={() => begin({ action: "correct", activity: row })}>{text("修正摘要", "Correct summary")}</Button>
                 <Button disabled={disabled || Boolean(draft) || query.isFetching} onClick={() => begin({ action: "revoke", activity: row })}>{text("撤销", "Revoke")}</Button>
@@ -202,6 +209,9 @@ function ManualActivities({ scope, customerId, tenantId, userId }: {
           {query.data?.next && <Button disabled={busy || Boolean(draft)} onClick={() => setBefore(query.data?.next)}>{text("更早活动", "Earlier activities")}</Button>}
         </QueryState>
       </QueryState>
+      {attachmentActivity && !draft && <CrmActivityAttachments key={attachmentActivity.id} activityId={attachmentActivity.id}
+        tenantId={tenantId} userId={userId} readOnly={Boolean(attachmentActivity.revoked || context.data?.archived)}
+        close={() => setAttachmentOf(undefined)} />}
       {draft && <FormSection title={draft.action === "create" ? text("登记已发生的活动", "Record an activity") : draft.action === "correct" ? text("修正活动摘要", "Correct summary") : text("撤销活动", "Revoke activity")}>
         {draft.action === "create" && <>
           <Form.Item name="kind" label={text("活动类型", "Type")} rules={[{ required: true }]}><Select disabled={disabled || editor.busy}

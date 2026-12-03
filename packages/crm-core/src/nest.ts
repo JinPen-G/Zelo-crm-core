@@ -426,6 +426,37 @@ export class CrmController {
       return this.fileRuntime().download(who, scope, fileId, (bytes, display) => this.sendAttachment(response, bytes, display.fileName));
     });
   }
+  @Post(CRM_HTTP.activityAttachmentHistory.path) @HttpCode(200)
+  activityAttachmentHistory(@Param() params: unknown, @Body() body: unknown, @Res({ passthrough: true }) response: ServerResponse) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return this.invoke(who => this.fileRuntime().activityHistory(who, CRM_HTTP.activityAttachmentHistory.params.parse(params).activityId, body));
+  }
+  @Post(CRM_HTTP.activityAttachmentHistoryContent.path) @HttpCode(200)
+  activityAttachmentHistoryContent(@Param() params: unknown, @Req() request: IncomingMessage, @Res({ passthrough: true }) response: ServerResponse) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return this.invoke(async who => {
+      this.requireWholeAttachment(request);
+      const { activityId, fileId } = CRM_HTTP.activityAttachmentHistoryContent.params.parse(params);
+      return this.readAttachmentContent(deliver => this.fileRuntime().downloadActivityHistory(who, activityId, fileId, deliver));
+    });
+  }
+  @Post(CRM_HTTP.attachmentContent.path) @HttpCode(200)
+  attachmentContent(@Param() params: unknown, @Req() request: IncomingMessage, @Res({ passthrough: true }) response: ServerResponse) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return this.invoke(async who => {
+      this.requireWholeAttachment(request);
+      const { fileId, ...scope } = CRM_HTTP.attachmentContent.params.parse(params);
+      return this.readAttachmentContent(deliver => this.fileRuntime().download(who, scope, fileId, deliver));
+    });
+  }
+  private async readAttachmentContent(read: (deliver: Parameters<CrmAttachmentRuntime["download"]>[3]) => Promise<void>) {
+    let content: z.infer<typeof CRM_HTTP.attachmentContent.response> | undefined;
+    await read(async (bytes, display) => {
+      content = CRM_HTTP.attachmentContent.response.parse({ ...display, base64: bytes.toString("base64") });
+    });
+    if (!content) throw new ServiceUnavailableException("当前附件内容不可用");
+    return content;
+  }
   private requireWholeAttachment(request: IncomingMessage) {
     if (request.headers.range !== undefined) throw new HttpException("附件仅支持完整下载", 416);
   }

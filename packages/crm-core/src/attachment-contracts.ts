@@ -37,9 +37,15 @@ export const CrmAttachmentListSchema = z.object({
   rows: z.array(CrmAttachmentSchema).max(100), next: CrmFileIdSchema.optional()
 }).strict();
 export const CrmOpportunityEvidenceListSchema = z.object({ rows: z.array(CrmAttachmentSchema).max(10) }).strict();
-export const CrmOpportunityEvidenceContentSchema = CrmAttachmentSchema.extend({
+export const CrmAttachmentContentSchema = CrmAttachmentSchema.extend({
   base64: z.string().min(4).max(4 * Math.ceil(CRM_ATTACHMENT_MAX_BYTES / 3))
 });
+export const CrmOpportunityEvidenceContentSchema = CrmAttachmentContentSchema;
+export const CrmActivityAttachmentHistorySchema = z.object({
+  rows: z.array(CrmAttachmentSchema.extend({
+    attachedAt: z.string().datetime(), detachedAt: z.string().datetime().optional()
+  })).max(100), next: CrmFileIdSchema.optional()
+}).strict();
 export const CrmAttachmentDetachReceiptSchema = z.object({
   fileAssetId: CrmFileIdSchema, operationId: CrmIdSchema, detached: z.literal(true)
 }).strict();

@@ -32,7 +32,7 @@ import { CrmTimelineService } from "./timeline-service";
 import type { AutomationIdentityReader } from "@rental-os/platform-server/automation";
 import type { CoreServerContribution } from "@rental-os/core-contracts";
 import { CrmManualActivityService } from "./manual-activity-service";
-import { createMysqlCrmManualActivityExecution } from "./manual-activity-mysql";
+import { createMysqlCrmManualActivityExecution, lockCrmManualActivityAttachment } from "./manual-activity-mysql";
 import { CrmCustomerTaskService } from "./customer-task-service";
 import { CrmCustomerHistoryService } from "./customer-history-service";
 import { createMysqlCrmCustomerHistory } from "./customer-history-mysql";
@@ -250,6 +250,13 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
   return { service: new CrmSettingsService(execution), customers, opportunities, manualActivities, customerTasks, customerHistory,
     reminderGeneration, reminderInbox, customerAccess, contacts, contactPoints, timeline, collaborationObjects: timelineAuthority.objects,
     async authorizeAttachment(tx, principal, scope, action) {
+      if (scope.objectType === "activity") {
+        const lease = await customerAuthority.authorize(tx, { principal, action: "read", purpose: "business", mutation: false,
+          activityAttachment: true }, "activity", ["crm:attachment:read", `crm:attachment:${action}`]);
+        await lockCrmManualActivityAttachment(tx, { tenantId: lease.tenantId, userId: lease.userId, activityId: scope.objectId,
+          mutation: action === "upload" || action === "detach", opportunityReadable: lease.historyCategories?.includes("opportunity") === true });
+        return lease;
+      }
       if (scope.objectType === "opportunity") {
         const lease = await customerAuthority.authorize(tx, { principal, action: "read", purpose: "business", mutation: false,
           opportunityLifecycle: "attachment-opportunity" }, "opportunity", ["crm:attachment:read", `crm:attachment:${action}`]);

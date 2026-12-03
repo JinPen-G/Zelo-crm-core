@@ -43,8 +43,10 @@ export function createCrmCustomerAuthority<Tx extends PlatformCoreTransaction>(i
         throw new CrmError("denied", "时间线必须使用当前客户业务读取资格");
       if (request.taskReminderInbox && (resource !== "customer" || request.action !== "read" || request.purpose !== "business"))
         throw new CrmError("denied", "提醒必须使用当前客户和待办读取资格");
+      if (request.activityAttachment && (resource !== "activity" || request.action !== "read" || request.purpose !== "business"))
+        throw new CrmError("denied", "活动附件必须使用当前活动读取资格");
       const historyCategories = (user: SystemUserRow): CrmHistoryCategory[] | undefined => {
-        if (!request.customerHistory && !request.taskReminderInbox) return;
+        if (!request.customerHistory && !request.taskReminderInbox && !request.activityAttachment) return;
         const result: CrmHistoryCategory[] = ["customer"];
         if (hasEffectivePermission(user.permissions, "crm:activity:read")) result.push("activity");
         if (hasEffectivePermission(user.permissions, "crm:task:read")) result.push("task");
