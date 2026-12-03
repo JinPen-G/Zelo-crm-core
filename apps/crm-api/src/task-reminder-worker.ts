@@ -43,7 +43,7 @@ export class CrmTaskReminderWorker {
   }
 
   private async run(): Promise<void> {
-    for (const kind of ["customer", "opportunity"] as const) {
+    for (const kind of ["customer", "opportunity", "lead"] as const) {
       if (this.stopped) return;
       const asOf = new Date();
       const candidates = await this.generation.candidates(kind, asOf, this.cursors[kind]);

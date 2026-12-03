@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { CrmIdSchema, CrmMemberIdSchema, CrmRevisionSchema } from "./contract-values";
 
-export const CrmManualActivityScopeSchema = z.object({ objectType: z.enum(["customer", "opportunity"]), objectId: CrmIdSchema }).strict();
+export const CrmManualActivityScopeSchema = z.object({ objectType: z.enum(["customer", "opportunity", "lead"]), objectId: CrmIdSchema }).strict();
 export type CrmManualActivityScope = z.infer<typeof CrmManualActivityScopeSchema>;
 const summary = z.string().trim().min(1).max(1000);
 const reason = z.string().trim().min(1).max(240);
@@ -46,6 +46,6 @@ export const CrmManualActivityHistorySchema = z.object({
   entries: z.array(CrmManualActivityVersionSchema).max(50), next: CrmRevisionSchema.optional()
 }).strict();
 export const CRM_MANUAL_ACTIVITY_PERMISSIONS = [
-  { resource: "activity", action: "create", name: "记录本人客户或商机的销售活动" },
+  { resource: "activity", action: "create", name: "记录本人线索、客户或商机的销售活动" },
   { resource: "activity", action: "update", name: "修正或撤销获权销售活动" }
 ] as const;

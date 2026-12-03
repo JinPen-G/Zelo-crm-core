@@ -2,12 +2,12 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useCorePageHost, useCoreRequest } from "@rental-os/platform-admin/core";
-import { Alert, Button, Input, ListSection, QueryState, Table } from "@rental-os/platform-admin/ui";
+import { ActionButton, Alert, Button, ConfirmAction, Input, ListSection, QueryState, Table } from "@rental-os/platform-admin/ui";
 import { clearSettingsReference, readSettingsReference, retainSettingsReference } from "@rental-os/platform-admin/forms";
 import { z } from "zod";
 import { BeginCrmAttachmentSchema, CRM_CORE_ID, CrmActivityAttachmentHistorySchema, CrmAttachmentContentSchema,
   CrmAttachmentDetachReceiptSchema, CrmAttachmentListSchema, CrmAttachmentSchema, CrmAttachmentSessionSchema,
-  CrmFileIdSchema, CrmIdSchema } from "@rental-os/crm-core/contracts";
+  CrmFileIdSchema, CrmIdSchema, type CrmAttachmentScope } from "@rental-os/crm-core/contracts";
 
 const reference = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("upload"), operationId: CrmIdSchema, phase: z.enum(["prepared", "put_pending"]) }).strict(),
@@ -22,14 +22,19 @@ const parseReference = (value: unknown) => { const parsed = reference.safeParse(
 export function CrmActivityAttachments({ activityId, tenantId, userId, readOnly, close }: {
   activityId: string; tenantId: string; userId: string; readOnly: boolean; close(): void;
 }) {
+  return <CrmObjectAttachments scope={{ objectType: "activity", objectId: activityId }}
+    tenantId={tenantId} userId={userId} readOnly={readOnly} close={close} />;
+}
+export function CrmObjectAttachments({ scope, tenantId, userId, readOnly, close }: {
+  scope: CrmAttachmentScope; tenantId: string; userId: string; readOnly: boolean; close(): void;
+}) {
   const host = useCorePageHost(), { request, queryKey } = useCoreRequest();
   const can = (action: string) => host.canAccess(CRM_CORE_ID, [{ resource: "attachment", action }]);
-  const key = JSON.stringify(["core-operation", tenantId, userId, CRM_CORE_ID, "activity-attachment", activityId]);
+  const key = JSON.stringify(["core-operation", tenantId, userId, CRM_CORE_ID, `${scope.objectType}-attachment`, scope.objectId]);
   const readJournal = () => readSettingsReference(storage(), key, parseReference);
   const [journal, setJournal] = useState(readJournal), [file, setFile] = useState<File>();
   const [history, setHistory] = useState(false), [after, setAfter] = useState<string>();
   const [message, setMessage] = useState<string>(), [working, setWorking] = useState(false);
-  const [confirmDetach, setConfirmDetach] = useState<string>();
   const [uploadSession, setUploadSession] = useState<{ sessionId: string; fileAssetId: string }>();
   const current = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
@@ -38,8 +43,8 @@ export function CrmActivityAttachments({ activityId, tenantId, userId, readOnly,
     return () => { window.removeEventListener("storage", sync); current.current?.abort(); };
   }, [key]);
 
-  const base = `/attachments/activity/${encodeURIComponent(activityId)}`;
-  const query = useQuery({ queryKey: [...queryKey, "activity-attachments", activityId, history, after], enabled: can("read"),
+  const base = `/attachments/${scope.objectType}/${encodeURIComponent(scope.objectId)}`;
+  const query = useQuery({ queryKey: [...queryKey, `${scope.objectType}-attachments`, scope.objectId, history, after], enabled: can("read"),
     retry: false, refetchOnWindowFocus: false, queryFn: async ({ signal }) => {
       const path = history ? "history/query" : "query";
       const value = await request(`${base}/${path}`, { method: "post", data: { after }, signal, retryAuthentication: false });
@@ -49,10 +54,10 @@ export function CrmActivityAttachments({ activityId, tenantId, userId, readOnly,
     } });
   const finish = (value: Reference) => {
     clearSettingsReference(storage(), key, value);
-    setJournal(readJournal()); setFile(undefined); setUploadSession(undefined); setConfirmDetach(undefined);
+    setJournal(readJournal()); setFile(undefined); setUploadSession(undefined);
   };
   const run = async (work: (signal: AbortSignal) => Promise<void>) => {
-    if (current.current) return;
+    if (current.current) throw Error("attachment operation already in flight");
     const controller = new AbortController(); current.current = controller; setWorking(true); setMessage(undefined);
     try {
       if (!navigator.locks) throw Error("attachment operation lock unavailable");
@@ -66,6 +71,7 @@ export function CrmActivityAttachments({ activityId, tenantId, userId, readOnly,
         const status = (error as { response?: { status?: number } })?.response?.status;
         setMessage(status === 503 ? "附件服务暂不可用。" : "操作未确认，请核对原上传或解绑结果。");
       }
+      throw error;
     }
     finally { current.current = undefined; if (!controller.signal.aborted) setWorking(false); }
   };
@@ -136,38 +142,36 @@ export function CrmActivityAttachments({ activityId, tenantId, userId, readOnly,
   const showFile = !history && !readOnly && can("upload") && (!journal.pending || resumeUpload);
   const disableFile = working || journal.blocked || query.isError || !query.isSuccess;
 
-  return <ListSection title={history ? "活动附件历史" : "活动附件"}>
-    <Button disabled={working} onClick={() => { setHistory(!history); setAfter(undefined); }}>{history ? "当前附件" : "附件历史"}</Button>
+  return <ListSection title={history ? "活动附件历史" : scope.objectType === "lead" ? "线索附件" : "活动附件"}>
+    {scope.objectType === "activity" && <Button disabled={working} onClick={() => { setHistory(!history); setAfter(undefined); }}>{history ? "当前附件" : "附件历史"}</Button>}
     <Button disabled={working} onClick={close}>关闭附件</Button>
     {message && <Alert type="warning" title={message} />}
     {journal.blocked && <Alert type="warning" title="无法保存附件原操作编号" />}
     {journal.pending && <>
       <Alert type="warning" title="附件操作待核对" />
-      <Button disabled={working || readOnly} onClick={() => void recover()}>核对原操作</Button>
+      <ActionButton disabled={working || readOnly} label="核对原操作" onAction={recover} />
     </>}
     {uploadSession && journal.pending?.kind === "upload" &&
-      <Button disabled={working || readOnly} onClick={() => void run(signal => complete(signal, journal.pending!, uploadSession))}>完成原上传</Button>}
+      <ActionButton disabled={working || readOnly} label="完成原上传" onAction={() => run(signal => complete(signal, journal.pending!, uploadSession))} />}
     {showFile && <>
-      <Input type="file" aria-label="选择活动附件" accept="application/pdf,image/jpeg,image/png,text/plain"
+      <Input type="file" aria-label="选择附件" accept="application/pdf,image/jpeg,image/png,text/plain"
         disabled={disableFile} onChange={event => setFile(event.target.files?.[0])} />
-      <Button disabled={disableFile || !file} onClick={() => file && void upload(file, resumeUpload)}>
-        {resumeUpload ? "选择原文件继续上传" : "上传附件"}
-      </Button>
+      <ActionButton disabled={disableFile || !file} label={resumeUpload ? "选择原文件继续上传" : "上传附件"}
+        onAction={async () => { if (!file) throw Error("attachment file unavailable"); await upload(file, resumeUpload); }} />
     </>}
     <QueryState loading={query.isPending} error={query.error} onRetry={() => query.refetch()}>
       {!query.error && <Table<Row> rowKey="fileAssetId" dataSource={query.data?.rows ?? []} pagination={false} columns={[
         { title: "文件", dataIndex: "fileName" },
         { title: "状态", render: (_, row) => row.detachedAt ? "已解除关联" : "已关联" },
         { title: "操作", render: (_, row) => <>
-          {can("download") && <Button disabled={working} onClick={() => void download(row.fileAssetId)}>下载</Button>}
-          {!history && !readOnly && can("detach") && (confirmDetach === row.fileAssetId
-            ? <Button disabled={locked} onClick={() => void run(async signal => {
+          {can("download") && <ActionButton disabled={working} label="下载" onAction={() => download(row.fileAssetId)} />}
+          {!history && !readOnly && can("detach") && <ConfirmAction disabled={locked} label="解除关联" prompt="确认解除此附件的普通关联？"
+            onConfirm={() => run(async signal => {
               const loaded = readJournal();
               if (loaded.pending || loaded.blocked) throw Error("attachment operation unavailable");
               const value = { kind: "detach", operationId: crypto.randomUUID(), fileId: row.fileAssetId } as const;
               retainSettingsReference(storage(), key, value); setJournal(readJournal()); await detach(signal, value);
-            })}>确认解除关联</Button>
-            : <Button disabled={locked} onClick={() => setConfirmDetach(row.fileAssetId)}>解除关联</Button>)}
+            })} />}
         </> }
       ]} />}
     </QueryState>

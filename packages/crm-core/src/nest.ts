@@ -18,6 +18,7 @@ import { CrmCustomerHandoffService } from "./customer-handoff-service";
 import { CrmLeadService } from "./lead-service";
 import { CrmLeadContactPointService } from "./lead-contact-point-service";
 import { CrmLeadConversionService } from "./lead-conversion-service";
+import { CrmLeadTaskService } from "./lead-task-service";
 import { CrmTimelineService } from "./timeline-service";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { finished } from "node:stream/promises";
@@ -36,6 +37,7 @@ export interface CrmHttpApplication { service: CrmSettingsService; customers: Cr
   leads?: CrmLeadService;
   leadContactPoints?: CrmLeadContactPointService;
   leadConversion?: CrmLeadConversionService;
+  leadTasks?: CrmLeadTaskService;
   reminderInbox?: ReturnType<typeof import("./task-reminder-mysql").createMysqlCrmTaskReminderInbox>;
   timeline: Pick<CrmTimelineService<never>, "list" | "recordService" | "createFollowUp" | "receipt">; principals: CrmPrincipalAccessor }
 const principalToken = Symbol("crm.principal"), applicationToken = Symbol("crm.application"), attachmentToken = Symbol("crm.attachments");
@@ -67,7 +69,40 @@ export class CrmController {
     @Inject(CrmCustomerHandoffService) private readonly customerHandoff: CrmCustomerHandoffService | null = null,
     @Inject(CrmLeadService) private readonly leads: CrmLeadService | null = null,
     @Inject(CrmLeadContactPointService) private readonly leadContactPoints: CrmLeadContactPointService | null = null,
-    @Inject(CrmLeadConversionService) private readonly leadConversion: CrmLeadConversionService | null = null) {}
+    @Inject(CrmLeadConversionService) private readonly leadConversion: CrmLeadConversionService | null = null,
+    @Inject(CrmLeadTaskService) private readonly leadTasks: CrmLeadTaskService | null = null) {}
+  private leadTaskRuntime() {
+    if (!this.leadTasks) throw new ServiceUnavailableException("当前宿主未装配线索待办");
+    return this.leadTasks;
+  }
+  @Post(CRM_HTTP.leadTaskList.path) @HttpCode(200)
+  leadTaskList(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.leadTaskRuntime().list(who, CRM_HTTP.leadTaskList.params.parse(params).leadId, body));
+  }
+  @Post(CRM_HTTP.leadTaskCreate.path) @HttpCode(200)
+  leadTaskCreate(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => this.leadTaskRuntime().create(who, CRM_HTTP.leadTaskCreate.params.parse(params).leadId, body));
+  }
+  @Post(CRM_HTTP.leadTaskChange.path) @HttpCode(200)
+  leadTaskChange(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => { const { leadId, taskId } = CRM_HTTP.leadTaskChange.params.parse(params);
+      return this.leadTaskRuntime().change(who, leadId, taskId, CRM_HTTP.leadTaskChange.body.parse(body)); });
+  }
+  @Post(CRM_HTTP.leadTaskResolve.path) @HttpCode(200)
+  leadTaskResolve(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => { const { leadId, taskId } = CRM_HTTP.leadTaskResolve.params.parse(params);
+      return this.leadTaskRuntime().change(who, leadId, taskId, CRM_HTTP.leadTaskResolve.body.parse(body)); });
+  }
+  @Post(CRM_HTTP.leadTaskHistory.path) @HttpCode(200)
+  leadTaskHistory(@Param() params: unknown, @Body() body: unknown) {
+    return this.invoke(who => { const { leadId, taskId } = CRM_HTTP.leadTaskHistory.params.parse(params);
+      return this.leadTaskRuntime().history(who, leadId, taskId, body); });
+  }
+  @Get(CRM_HTTP.leadTaskReceipt.path)
+  leadTaskReceipt(@Param() params: unknown) {
+    return this.invoke(who => { const { leadId, operationId } = CRM_HTTP.leadTaskReceipt.params.parse(params);
+      return this.leadTaskRuntime().receipt(who, leadId, operationId); });
+  }
   private conversionRuntime() {
     if (!this.leadConversion) throw new ServiceUnavailableException("当前宿主未装配线索转化"); return this.leadConversion;
   }
@@ -697,7 +732,7 @@ export class CrmHttpModule {
     customerAccess?: CrmCustomerAccessService, opportunities?: CrmOpportunityService, manualActivities?: CrmManualActivityService,
     customerTasks?: CrmCustomerTaskService, customerHistory?: CrmCustomerHistoryService, reminderInbox?: CrmHttpApplication["reminderInbox"],
     customerHandoff?: CrmCustomerHandoffService, leads?: CrmLeadService, leadContactPoints?: CrmLeadContactPointService,
-    leadConversion?: CrmLeadConversionService): DynamicModule {
+    leadConversion?: CrmLeadConversionService, leadTasks?: CrmLeadTaskService): DynamicModule {
     return { module: CrmHttpModule, controllers: [CrmController], providers: [
       { provide: CrmSettingsService, useValue: service }, { provide: principalToken, useValue: principals },
       { provide: CrmCustomerService, useValue: customers }, { provide: CrmTimelineService, useValue: timeline },
@@ -710,7 +745,7 @@ export class CrmHttpModule {
       { provide: CrmCustomerHistoryService, useValue: customerHistory ?? null }, { provide: reminderInboxToken, useValue: reminderInbox ?? null },
       { provide: CrmCustomerHandoffService, useValue: customerHandoff ?? null }, { provide: CrmLeadService, useValue: leads ?? null },
       { provide: CrmLeadContactPointService, useValue: leadContactPoints ?? null },
-      { provide: CrmLeadConversionService, useValue: leadConversion ?? null }
+      { provide: CrmLeadConversionService, useValue: leadConversion ?? null }, { provide: CrmLeadTaskService, useValue: leadTasks ?? null }
     ] };
   }
   static registerFactory(options: { imports?: ModuleMetadata["imports"] } & Pick<FactoryProvider<CrmHttpApplication>, "inject" | "useFactory">): DynamicModule {
@@ -730,6 +765,7 @@ export class CrmHttpModule {
       { provide: CrmLeadService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.leads ?? null },
       { provide: CrmLeadContactPointService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.leadContactPoints ?? null },
       { provide: CrmLeadConversionService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.leadConversion ?? null },
+      { provide: CrmLeadTaskService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.leadTasks ?? null },
       { provide: reminderInboxToken, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.reminderInbox ?? null },
       { provide: CrmTimelineService, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.timeline },
       { provide: principalToken, inject: [applicationToken], useFactory: (app: CrmHttpApplication) => app.principals }

@@ -6,7 +6,7 @@
 
 ## 装配入口
 
-- [main.tsx](src/main.tsx)：注册 CRM 页面贡献，并创建唯一公共浏览器会话与后台应用。当前 Core 提供客户、企业联系人、联系偏好、共享、商机、活动、待办、线索、本人线索联系点及转化预览、配置页面；宿主不复制页面或业务实现。
+- [main.tsx](src/main.tsx)：注册 CRM 页面贡献，并创建唯一公共浏览器会话与后台应用。当前 Core 提供客户、企业联系人、联系偏好、共享、商机、活动、待办、线索、本人线索联系点、活动/附件/待办及转化预览、配置页面；宿主不复制页面或业务实现。
 - [vite.config.ts](vite.config.ts)：读取显式部署锁，经 `requireCorePackagePin` 核对实际安装标准包的身份、版本、源码来源及完整摘要，再把清单交给前端。默认只接受单 `crm`；显式 `rental-collaboration` 模式接受固定 Rental＋CRM 双 Core，仍拒绝未接入的数据能力。同时确认 npm 的后台正式出口就是清单声明入口。
 - [CRM 页面](../../packages/crm-core/admin/index.tsx)：登记首次绑定、日常设置与业务页面；各动作沿原操作核对。公共页面接入和会话约束见[平台 SDK](https://github.com/JinPen-G/Zelo/blob/bfaa1bfe752ec2e0f10ad4a0086251dae751d524/packages/platform-admin/src/core/README.md)。
 
@@ -37,6 +37,8 @@ npm run dev -w @rental-os/crm-admin
 完成服务端准备后，依次由 SaaS 管理者登记部署准入并开通租户 CRM，由租户管理者分配 CRM 成员和业务角色。首次绑定要求租户管理者本人也有 CRM 成员分配；日常维护要求 `crm:settings:manage`。未分配时菜单与直接地址均受公共会话目录限制，服务端对每个操作重新核权。未知结果保留原操作键，仅通过原收据核对。
 
 从 `/cores/crm/customers` 查看客户，从 `/cores/crm/opportunities` 查看商机，从 `/cores/crm/settings` 进入配置。本人客户详情还提供[客户综合时间线](../../packages/crm-core/README.md#客户综合时间线)。`/cores/crm/task-reminders` 展示当前获权的本人待办提醒。Agent 页面、持续执行和对应宿主能力属于后续实现范围。
+
+线索详情可进入活动、附件和待办；转化预览展示完整未完待办去向、原截止和提醒时间，并提供原活动/附件入口。转化后新的销售记录在目标对象处理，明确保留的原待办仍可完成或取消。实际页面入口与权限来自当前所选 Core 包，不以源码版本代替已安装版本。Core UI 按[正式接入规范](https://github.com/JinPen-G/Zelo/blob/cc16804f8c167f8cece379c3ea1a1d32a2eed596/packages/platform-admin/src/core/README.md#ui-与-token-接入)消费公共适配，不复制或覆盖 Shell、按钮、主题及全局 token。
 
 ## 验证入口
 

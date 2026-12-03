@@ -37,7 +37,8 @@ export const CRM_MIGRATIONS = [
   { id: "crm.w0020-customer-handoffs", file: "migrations/020-customer-handoffs.sql", sha256: "fd1951f87e860523de3df069d812de8da2b50d95b0b4dcf9a322acb29f95afc9" },
   { id: "crm.w0021-leads", file: "migrations/021-leads.sql", sha256: "ea8781388735593b5ee4af55c21aab013a4e7021ef9c5e3b9fccda7b1cdab01a" },
   { id: "crm.w0022-lead-contact-points", file: "migrations/022-lead-contact-points.sql", sha256: "1974d42cde046bfb436c09d6087eb6bdeebbc2f78d1cbbc375d1fa2d47241205" },
-  { id: "crm.w0023-lead-conversions", file: "migrations/023-lead-conversions.sql", sha256: "7c6d337902be90041391b7631b4972846a3564cc14471543447a2fc4496b5fa3" }
+  { id: "crm.w0023-lead-conversions", file: "migrations/023-lead-conversions.sql", sha256: "7c6d337902be90041391b7631b4972846a3564cc14471543447a2fc4496b5fa3" },
+  { id: "crm.w0024-lead-tasks", file: "migrations/024-lead-tasks.sql", sha256: "95a5b6dd6508070e777032904b8978ce25e990ae87743cd39627f7eb940fc62f" }
 ];
 const modules = ["contracts", "contract-values", "ports", "service", "server", "manifest", "http", "nest", "openapi", "mysql", "platform-host", "package", "metadata",
   "customer-contracts", "customer-ports", "customer-service", "customer-http", "customer-platform", "customer-mysql",
@@ -45,6 +46,7 @@ const modules = ["contracts", "contract-values", "ports", "service", "server", "
   "customer-handoff-contracts", "customer-handoff-service", "customer-handoff-mysql", "customer-handoff-http", "opportunity-customer-access",
   "lead-contracts", "lead-ports", "lead-service", "lead-platform", "lead-mysql", "lead-http",
   "lead-contact-point-contracts", "lead-contact-point-service", "lead-contact-point-mysql", "lead-contact-point-http", "contact-destination-mysql",
+  "lead-task-contracts", "lead-task-service", "lead-task-mysql", "lead-task-http",
   "opportunity-contracts", "opportunity-task-contracts", "opportunity-task-mysql", "opportunity-service", "opportunity-mysql", "opportunity-http",
   "contact-contracts", "contact-service", "contact-http", "contact-mysql",
   "contact-point-contracts", "contact-point-service", "contact-point-http", "contact-point-mysql",
@@ -69,7 +71,7 @@ export function createCrmManifest(source: CoreManifest["source"]): CoreManifest 
     scope: { kind: "tenant" },
     data: { version: CRM_DATA_VERSION, readable: CRM_DATA_READABLE, migrations: CRM_MIGRATIONS },
     requires: [],
-    assets: ["package.json", "admin/customers.tsx", "admin/leads.tsx", "admin/lead-operation.tsx", "admin/lead-contact-points.tsx", "admin/lead-conversion.tsx", "admin/customer-access.tsx", "admin/customer-handoff.tsx", "admin/contacts.tsx", "admin/contact-points.tsx",
+    assets: ["package.json", "admin/customers.tsx", "admin/leads.tsx", "admin/lead-operation.tsx", "admin/lead-contact-points.tsx", "admin/lead-conversion.tsx", "admin/lead-attachments.tsx", "admin/customer-access.tsx", "admin/customer-handoff.tsx", "admin/contacts.tsx", "admin/contact-points.tsx",
       "admin/timeline.tsx", "admin/customer-history.tsx", "admin/manual-activities.tsx", "admin/customer-tasks.tsx",
       "admin/task-reminders.tsx", "admin/task-schedule-time.ts", "admin/activity-attachments.tsx",
       "admin/pipeline-settings.tsx", "admin/opportunities.tsx", "admin/opportunity-resolution.tsx", "admin/opportunity-evidence.tsx", "admin/opportunity-tasks.tsx", "admin/opportunity-migration.tsx", "admin/opportunity-stakeholders.tsx", "admin/opportunity-board.tsx", "admin/opportunity-board.css", ...modules.map(name => `dist/${name}.js`),

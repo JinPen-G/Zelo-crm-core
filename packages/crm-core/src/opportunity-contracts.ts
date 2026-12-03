@@ -165,7 +165,9 @@ export const CrmOpportunityCreateOptionsSchema = z.object({
 }).strict();
 export const CrmOpportunityReceiptSchema = z.object({
   opportunityId: CrmIdSchema, customerId: CrmIdSchema, operationId: CrmIdSchema, revision: CrmRevisionSchema,
-  action: z.enum(["created", "updated", "moved", "closed", "reopened", "migrated", "stakeholder_saved", "stakeholder_removed", "task_created", "task_resolved"])
+  action: z.enum(["created", "updated", "moved", "closed", "reopened", "migrated", "stakeholder_saved", "stakeholder_removed", "task_created", "task_resolved"]),
+  // 新待办操作保存最小目标映射；既有只含商机编号的历史收据仍可读取，不据此重发。
+  taskId: CrmIdSchema.optional(), taskRevision: CrmRevisionSchema.optional()
 }).strict();
 export type CrmOpportunityReceipt = z.infer<typeof CrmOpportunityReceiptSchema>;
 export const CrmOpportunityReceiptLookupSchema = z.discriminatedUnion("status", [

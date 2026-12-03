@@ -29,6 +29,10 @@ import type { CrmStoredLeadContactPoint } from "./lead-contact-point-service";
 import type { createCrmCustomerAuthority } from "./customer-platform";
 import type { createCrmLeadAuthority } from "./lead-platform";
 import type { CrmCustomerExecutionRequest } from "./customer-ports";
+import { createMysqlCrmLeadTaskUnit } from "./lead-task-mysql";
+import { CrmLeadTaskQuerySchema, CRM_MAX_PENDING_LEAD_TASKS, type CrmLeadTask, type CrmLeadTaskDestination } from "./lead-task-contracts";
+import { recordCrmLeadTask } from "./lead-task-service";
+import { CRM_MAX_PENDING_OPPORTUNITY_TASKS } from "./opportunity-task-contracts";
 
 const json = (value: unknown): unknown => typeof value === "string" ? JSON.parse(value) : value;
 const resultFrom = (value: unknown) => {
@@ -100,7 +104,35 @@ export function createMysqlCrmLeadConversionParticipant<Tx extends PlatformCoreT
       throw new CrmError("state_conflict", "转化目标联系点与主关联不一致");
     return point;
   };
-  let plan: { leadId: string; selection: CrmLeadConversionSelection; customer?: CrmCustomer; contact?: CrmContactRecord; points: PointPlan[] } | undefined;
+  let plan: { leadId: string; selection: CrmLeadConversionSelection; customer?: CrmCustomer; contact?: CrmContactRecord;
+    points: PointPlan[]; tasks: CrmLeadTask[] } | undefined;
+  const sourceTasks = async (lead: CrmLead, selection: CrmLeadConversionSelection) => {
+    if (!input.access.leadTasksAvailable) {
+      if (selection.tasks.length) throw new CrmError("denied", "当前绑定尚未提供线索待办转化");
+      return [];
+    }
+    if (lead.ownerId !== userId || lead.tenantId !== tenantId) throw new CrmError("not_found", "待办不在本人线索范围");
+    const unit = createMysqlCrmLeadTaskUnit(tx, input.access, lead.id, async () => lead, input.audit);
+    const count = await unit.pendingCount();
+    if (count > CRM_MAX_PENDING_LEAD_TASKS) throw new CrmError("state_conflict", "原线索未完待办超出单次转化上限");
+    if (!count) {
+      if (selection.tasks.length) throw new CrmError("revision_conflict", "所选线索待办已处置，请重新预览");
+      return [];
+    }
+    const lease = await input.leadAuthority.authorize(tx, { principal, action: "read", purpose: "business", task: { action: "process" } });
+    sourceLeases.add(lease);
+    const pending = await unit.list(CrmLeadTaskQuerySchema.parse({ state: "pending" }), CRM_MAX_PENDING_LEAD_TASKS + 1);
+    if (pending.length !== count || selection.tasks.length !== count || new Set(selection.tasks.map(row => row.taskId)).size !== count)
+      throw new CrmError("revision_conflict", "请为当前全部未完线索待办明确选择去向");
+    for (const entry of selection.tasks) {
+      const task = pending.find(row => row.id === entry.taskId);
+      if (!task || task.revision !== entry.expectedRevision || task.revision >= Number.MAX_SAFE_INTEGER)
+        throw new CrmError("revision_conflict", "原线索待办或修订已变化");
+      if (entry.action === "opportunity" && selection.opportunity.kind !== "create")
+        throw new CrmError("state_conflict", "转交商机待办必须明确建立目标商机");
+    }
+    return pending;
+  };
   const sourcePoints = async (lead: CrmLead, selection: CrmLeadConversionSelection, customer: CrmCustomer | undefined, existingContact: CrmContactRecord | undefined) => {
     if (!selection.points.length) return [];
     const sourceLease = await input.leadAuthority.authorize(tx, { principal, action: "read", purpose: "business", contactPoint: { action: "read", wideDenial: false } });
@@ -180,17 +212,26 @@ export function createMysqlCrmLeadConversionParticipant<Tx extends PlatformCoreT
         const { stage } = qualifyCrmOpportunityCreation({ operationId: "preview", ...selection.opportunity.fields }, pipeline, lease.opportunityFields);
         opportunity = { kind: "create", title: selection.opportunity.fields.title, pipelineVersion: pipeline.version, stageName: stage.name }; pipelineSnapshot = pipeline;
       }
-      if (selection.nextContact === "customer-task") {
-        if (!lead.nextContactAt) throw new CrmError("state_conflict", "原线索没有下次联系安排");
+      const pending = await sourceTasks(lead, selection);
+      const customerTaskCount = selection.tasks.filter(row => row.action === "customer").length + (selection.nextContact === "customer-task" ? 1 : 0);
+      const opportunityTaskCount = selection.tasks.filter(row => row.action === "opportunity").length;
+      if (opportunityTaskCount) {
+        if (opportunityTaskCount > CRM_MAX_PENDING_OPPORTUNITY_TASKS) throw new CrmError("state_conflict", "目标商机待办已达到上限");
+        await authority(tx, { ...command("create"), opportunityLifecycle: "task-create" }, "opportunity");
+      }
+      if (selection.nextContact === "customer-task" && !lead.nextContactAt)
+        throw new CrmError("state_conflict", "原线索没有下次联系安排");
+      if (customerTaskCount) {
+        if (customerTaskCount > CRM_MAX_PENDING_CUSTOMER_TASKS) throw new CrmError("state_conflict", "目标客户待办超出单次上限");
         await authority(tx, command("create"), "task", ["crm:task:process"]);
         if (customer) await taskExecution.run({ principal, customerId: customer.id, action: "create", purpose: "business", includeArchived: false }, async unit => {
-          if (await unit.pendingCount() >= CRM_MAX_PENDING_CUSTOMER_TASKS) throw new CrmError("state_conflict", "目标客户的未完待办已达到上限");
+          if (await unit.pendingCount() + customerTaskCount > CRM_MAX_PENDING_CUSTOMER_TASKS) throw new CrmError("state_conflict", "目标客户的未完待办已达到上限");
         });
       }
       const points = await sourcePoints(lead, selection, customer, existingContact);
-      plan = { leadId: lead.id, selection, customer, contact: existingContact, points };
+      plan = { leadId: lead.id, selection, customer, contact: existingContact, points, tasks: pending };
       return { fingerprint: requestFingerprint([lead, selection, settings, customer ?? null, existingContact ?? null, identity ?? null,
-          pipelineSnapshot ?? null, points.map(point => [point.source, point.target ?? null, [...point.held].sort()])]),
+          pipelineSnapshot ?? null, points.map(point => [point.source, point.target ?? null, [...point.held].sort()]), pending]),
         projection: { kind: selection.kind, customer: customer ? { kind: "existing", id: customer.id, name: customer.name, revision: customer.revision }
           : { kind: "create", name: selection.customer.kind === "create" ? selection.customer.fields.name : "" },
           contact: existingContact ? { kind: "existing", id: existingContact.relation.id, displayName: existingContact.relation.displayName }
@@ -200,7 +241,10 @@ export function createMysqlCrmLeadConversionParticipant<Tx extends PlatformCoreT
             confirmedSameContact: entry.confirmedSameContact, retired: Boolean(source.point.retiredAt),
             inheritedAllowCount: source.point.preferences.filter(p => p.decision === "allowed" && entry.confirmedSameContact && !source.point.retiredAt && !held.has(`${p.channel}:${p.purpose}`)).length,
             inheritedDenialCount: source.point.preferences.filter(p => p.decision === "denied").length })),
-          nextContact: { action: selection.nextContact, dueAt: lead.nextContactAt }, history: { leadId: lead.id, policy: "source_permissions" } } };
+          nextContact: { action: selection.nextContact, dueAt: lead.nextContactAt },
+          tasks: selection.tasks.map(entry => { const task = pending.find(row => row.id === entry.taskId)!;
+            return { ...entry, title: task.title, dueAt: task.dueAt, ...(task.remindAt === undefined ? {} : { remindAt: task.remindAt }) }; }),
+          history: { leadId: lead.id, policy: "source_permissions" } } };
     },
     async execute(lead, selection, operationId, conversionId) {
       if (!plan || plan.leadId !== lead.id || requestFingerprint(plan.selection) !== requestFingerprint(selection))
@@ -245,8 +289,37 @@ export function createMysqlCrmLeadConversionParticipant<Tx extends PlatformCoreT
         { operationId: childKey("opportunity"), ...selection.opportunity.fields })).opportunityId : null;
       const taskId = selection.nextContact === "customer-task" ? (await tasks.create(principal, customer.id,
         { operationId: childKey("next-contact"), title: lead.name, dueAt: lead.nextContactAt })).taskId : null;
+      const source = createMysqlCrmLeadTaskUnit(tx, input.access, lead.id, async () => lead, input.audit);
+      const taskResults: CrmLeadConversionResult["tasks"] = [];
+      for (const entry of selection.tasks) {
+        const original = plan.tasks.find(row => row.id === entry.taskId);
+        if (!original) throw new CrmError("revision_conflict", "转化待办不在已核定方案中");
+        const now = new Date().toISOString();
+        let destination: CrmLeadTaskDestination | undefined;
+        if (entry.action === "customer") destination = { objectType: "customer", objectId: customer.id,
+          taskId: (await tasks.create(principal, customer.id, { operationId: childKey(`task-target:${original.id}`), title: original.title,
+            dueAt: original.dueAt, ...(original.remindAt === undefined ? {} : { remindAt: original.remindAt }) })).taskId };
+        else if (entry.action === "opportunity") {
+          if (!opportunityId) throw new CrmError("state_conflict", "转化待办没有目标商机");
+          const receipt = await opportunities.createTask(principal, customer.id, opportunityId, { operationId: childKey(`task-target:${original.id}`),
+            title: original.title, dueAt: original.dueAt, ...(original.remindAt === undefined ? {} : { remindAt: original.remindAt }) });
+          if (!receipt.taskId) throw new CrmError("state_conflict", "目标商机待办缺少原编号");
+          destination = { objectType: "opportunity", objectId: opportunityId, taskId: receipt.taskId };
+        }
+        const task: CrmLeadTask = { ...original, revision: original.revision + 1, updatedAt: now,
+          ...(entry.action === "retain" ? { conversion: { id: conversionId, action: "retained", at: now } }
+            : { state: destination ? "transferred" : entry.action === "complete" ? "completed" : "cancelled",
+              resolution: { by: userId, at: now, note: entry.note },
+              ...(destination ? { conversion: { id: conversionId, action: "transferred", at: now, destination } } : {}) }) };
+        await source.update(task, original.revision);
+        await recordCrmLeadTask(source, principal, childKey(`task-source:${original.id}`), requestFingerprint([operationId, entry, original]), {
+          task, action: entry.action === "retain" ? "retained" : destination ? "transferred" : entry.action === "complete" ? "completed" : "cancelled",
+          actorId: userId, at: now, reason: entry.note });
+        taskResults.push({ sourceTaskId: original.id, sourceRevision: original.revision, resultRevision: task.revision, action: entry.action,
+          ...(destination ? { destination } : {}) });
+      }
       return { operationId, action: "converted", leadId: lead.id, conversionId, customerId: customer.id, partyId: customer.partyId,
-        contactId, opportunityId, taskId, points: pointResults };
+        contactId, opportunityId, taskId, points: pointResults, tasks: taskResults };
     },
     async savePreview(preview) {
       const count = await tx.$executeRaw`INSERT INTO crm_lead_conversion_previews(tenant_id,id,lead_id,actor_id,fingerprint,expires_at,consumed,value)

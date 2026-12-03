@@ -25,7 +25,8 @@ export class CrmLeadService {
   options(principal: CorePrincipal) {
     return this.run(principal, "read", async (unit, access) => CrmLeadOptionsSchema.parse({ ...await unit.options(),
       readTenant: access.readTenant, assign: access.assign, assignTenant: access.assignTenant,
-      readPool: access.readPool, claim: access.claim, returnPool: access.returnPool, contactPointsAvailable: access.contactPointsAvailable ?? false }));
+      readPool: access.readPool, claim: access.claim, returnPool: access.returnPool, contactPointsAvailable: access.contactPointsAvailable ?? false,
+      leadTasksAvailable: access.leadTasksAvailable ?? false }));
   }
   list(principal: CorePrincipal, input: unknown) {
     const query = CrmLeadQuerySchema.parse(input);
@@ -98,6 +99,8 @@ export class CrmLeadService {
       if (current.archived || current.state === "converted") throw new CrmError("state_conflict", "归档或已转化线索不接受普通销售操作");
       if (current.revision !== command.expectedRevision || current.revision >= Number.MAX_SAFE_INTEGER)
         throw new CrmError("revision_conflict", "线索资料或归属已变化，请重新读取");
+      if (["invalidate", "assign", "return-pool", "restore"].includes(operation) && await unit.hasPendingTasks?.(current.id))
+        throw new CrmError("state_conflict", "请先明确处置线索的未完待办，再变更状态或负责人");
       const now = this.clock().toISOString(), result = await resolve(unit, access, current, now);
       const lead = CrmLeadSchema.parse({ ...result.lead, revision: current.revision + 1, updatedBy: access.userId, updatedAt: now });
       await unit.update(lead, current); return this.save(unit, principal, lead, command.operationId, fingerprint, action, result.reason);

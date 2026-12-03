@@ -9,7 +9,7 @@ import {
   CloseCrmOpportunitySchema, ReopenCrmOpportunitySchema, CrmOpportunityCloseRecordSchema,
   CrmOpportunityMigrationPreviewSchema, PreviewCrmOpportunityMigrationSchema, MigrateCrmOpportunitySchema,
   type CrmOpportunityMigrationSelection,
-  CrmOpportunityListQuerySchema, CrmOpportunityTimelineQuerySchema, CrmOpportunityRecordSchema,
+  CrmOpportunityListQuerySchema, CrmOpportunityTimelineQuerySchema, CrmOpportunityRecordSchema, CrmOpportunityReceiptSchema,
   type CrmOpportunityRecord, type CrmOpportunityAccessFields, type CrmOpportunityReceipt, type CrmOpportunityStageEvent,
   type CrmOpportunityCloseRecord, type CrmOpportunityStakeholder,
   ChangeCrmOpportunityStakeholderSchema, CrmOpportunityStakeholdersSchema,
@@ -566,7 +566,8 @@ export class CrmOpportunityService {
   }
   private async record(unit: CrmOpportunityUnit, principal: CorePrincipal, operationId: string, value: CrmOpportunityRecord,
     action: CrmOpportunityReceipt["action"], payload: unknown, task?: Pick<CrmOpportunityTask, "id" | "revision">) {
-    const receipt = { opportunityId: value.id, customerId: value.customerId, operationId, action, revision: value.revision };
+    const receipt = CrmOpportunityReceiptSchema.parse({ opportunityId: value.id, customerId: value.customerId, operationId, action, revision: value.revision,
+      ...(task ? { taskId: task.id, taskRevision: task.revision } : {}) });
     await unit.saveOriginal({ receipt, actorId: principal.subjectId, fingerprint: this.fingerprint(principal, value.customerId, action, payload),
       ...(task ? { auditTask: { id: task.id, revision: task.revision } } : {}) });
     return receipt;

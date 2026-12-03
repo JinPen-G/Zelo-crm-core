@@ -5,6 +5,7 @@ import type { PlatformCoreBusinessAudit, PlatformCoreTransaction } from "@rental
 import { CRM_CORE_ID, CrmError, CrmIdSchema, CrmMemberIdSchema } from "./contracts";
 import { MysqlCrmCustomerRepository } from "./customer-mysql";
 import { lockCrmOpportunityParent } from "./opportunity-mysql";
+import { lockCrmLeadParent } from "./lead-mysql";
 import { CrmManualActivitySchema, CrmManualActivityScopeSchema, CrmManualActivityReceiptSchema, CrmManualActivityVersionSchema,
   type CrmManualActivity, type CrmManualActivityScope, type CrmManualActivityQuery, type CrmManualActivityVersion } from "./manual-activity-contracts";
 import type { CrmManualActivityExecution, CrmManualActivityRequest, CrmManualActivityUnit, CrmOriginalActivity } from "./manual-activity-service";
@@ -106,6 +107,10 @@ class MysqlCrmManualActivities implements CrmManualActivityUnit {
 
 async function lockActivityScope<Tx extends PlatformCoreTransaction>(tx: Tx, tenantId: string, userId: string,
   scope: CrmManualActivityScope, mutation: boolean, includeArchived: boolean, projectionAvailable = false) {
+  if (scope.objectType === "lead") {
+    await lockCrmLeadParent(tx, tenantId, userId, scope.objectId, mutation, includeArchived);
+    return;
+  }
   const customer = scope.objectType === "opportunity"
     ? await lockCrmOpportunityParent(tx, tenantId, userId, scope.objectId, mutation, projectionAvailable)
     : await new MysqlCrmCustomerRepository(tx, tenantId, async () => { throw Error("Activity cannot write customer"); })
@@ -117,7 +122,7 @@ async function lockActivityScope<Tx extends PlatformCoreTransaction>(tx: Tx, ten
 
 /** 只用活动编号定位候选主关联。沿原写入锁顺序锁客户、商机、活动并再次核关联。 */
 export async function lockCrmManualActivityAttachment<Tx extends PlatformCoreTransaction>(tx: Tx, input: {
-  tenantId: string; userId: string; activityId: string; mutation: boolean; opportunityReadable: boolean; opportunityProjections?: boolean;
+  tenantId: string; userId: string; activityId: string; mutation: boolean; opportunityReadable: boolean; opportunityProjections?: boolean; leadReadable?: boolean;
 }) {
   const { tenantId, userId, mutation, opportunityReadable } = input, activityId = CrmIdSchema.parse(input.activityId);
   const [row] = await tx.$queryRaw<Array<{ objectType: string; objectId: string }>>`
@@ -125,7 +130,7 @@ export async function lockCrmManualActivityAttachment<Tx extends PlatformCoreTra
     WHERE tenant_id=${tenantId} AND id=${activityId}`;
   if (!row) throw new CrmError("not_found", "当前活动不可访问");
   const scope = CrmManualActivityScopeSchema.parse(row);
-  if (scope.objectType === "opportunity" && !opportunityReadable)
+  if (scope.objectType === "opportunity" && !opportunityReadable || scope.objectType === "lead" && !input.leadReadable)
     throw new CrmError("not_found", "当前活动不可访问");
   await lockActivityScope(tx, tenantId, userId, scope, mutation, true, input.opportunityProjections === true);
   const store = new MysqlCrmManualActivities(tx, tenantId, scope, async () => { throw Error("Attachment cannot write activity"); });

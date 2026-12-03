@@ -6,16 +6,21 @@ import type { z } from "zod";
 import type { CrmLeadContactPointUnit } from "./lead-contact-point-service";
 import type { CrmContactPreference } from "./contact-point-contracts";
 import type { CrmLeadConversionParticipant } from "./lead-conversion-service";
+import type { CrmLeadTaskAction, CrmLeadTaskUnit } from "./lead-task-service";
 
 export type CrmLeadOperation = "read" | "create" | "update" | "follow" | "invalidate" | "restore" | "assign" | "return-pool" | "pool-read" | "claim" | "convert";
 export type CrmLeadRequest = { principal: CorePrincipal; action: CrmLeadOperation; purpose: "business" | "original_receipt";
   contactPoint?: { action: "read" | "create" | "update"; wideDenial: boolean };
-  contactPath?: { pointId: string; channel: CrmContactPreference["channel"] }; conversion?: true };
+  contactPath?: { pointId: string; channel: CrmContactPreference["channel"] }; conversion?: true;
+  task?: { action: CrmLeadTaskAction }; activity?: { action: "read" | "create" | "update" };
+  attachment?: { action: "read" | "upload" | "download" | "detach" } };
 export type CrmLeadAccess = { tenantId: string; userId: string; readTenant: boolean; assignTenant: boolean;
-  assign: boolean; readPool: boolean; claim: boolean; returnPool: boolean; contactPointsAvailable?: boolean };
+  assign: boolean; readPool: boolean; claim: boolean; returnPool: boolean; contactPointsAvailable?: boolean; leadTasksAvailable?: boolean };
 export type CrmOriginalLead = { actorId: string; fingerprint: string; receipt: CrmLeadReceipt };
 export interface CrmLeadUnit {
   conversion?: CrmLeadConversionParticipant;
+  tasks?(leadId: string): CrmLeadTaskUnit;
+  hasPendingTasks?(leadId: string): Promise<boolean>;
   contactPoints?(leadId: string): CrmLeadContactPointUnit;
   qualifyContactPath?(leadId: string, pointId: string, channel: CrmContactPreference["channel"]): Promise<{ pointRevision: number } | undefined>;
   options(): Promise<{ timeZone: string; sources: Array<{ id: string; name: string }> }>;

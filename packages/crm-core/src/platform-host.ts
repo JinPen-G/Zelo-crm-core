@@ -44,17 +44,19 @@ import { createMysqlCrmTaskReminderGeneration, createMysqlCrmTaskReminderInbox }
 import { CrmCustomerHandoffService } from "./customer-handoff-service";
 import { createMysqlCrmCustomerHandoffExecution } from "./customer-handoff-mysql";
 import { CrmLeadService } from "./lead-service";
-import { createMysqlCrmLeadExecution } from "./lead-mysql";
+import { createMysqlCrmLeadExecution, lockCrmLeadParent } from "./lead-mysql";
 import { createCrmLeadAuthority } from "./lead-platform";
 import { CrmLeadContactPointService } from "./lead-contact-point-service";
 import { createCrmLeadContactPointExecution } from "./lead-contact-point-mysql";
 import { CrmLeadConversionService } from "./lead-conversion-service";
 import { createMysqlCrmLeadConversionParticipant } from "./lead-conversion-mysql";
+import { CrmLeadTaskService } from "./lead-task-service";
 
 export interface CrmPlatformHost<Tx extends PlatformCoreTransaction> {
   leads: CrmLeadService;
   leadContactPoints: CrmLeadContactPointService;
   leadConversion: CrmLeadConversionService;
+  leadTasks: CrmLeadTaskService;
   opportunities: CrmOpportunityService;
   manualActivities: CrmManualActivityService;
   customerTasks: CrmCustomerTaskService;
@@ -97,14 +99,14 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
     authorize: async (tx, member, kind) => {
       const validate = async () => {
         const user = await lockCrmServiceMember(tx, input.users, member);
-        const permissions = ["crm:customer:read", "crm:task:read", "crm:task:process",
+        const permissions = [kind === "lead" ? "crm:lead:read" : "crm:customer:read", "crm:task:read", "crm:task:process",
           ...(kind === "opportunity" ? ["crm:opportunity:read"] : [])];
         if (!["own", "all"].includes(user.dataScope) || permissions.some(permission => !hasEffectivePermission(user.permissions, permission)))
           throw new ForbiddenException("当前待办接收人已失去处理权限");
         await access.requireMember(tx, user, CRM_CORE_ID);
         await access.requireBusinessAdmission(tx, CRM_CORE_ID);
         const binding = await access.binding(tx, { tenantId: user.tenantId, coreId: CRM_CORE_ID });
-        if (!binding || binding.container || !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.18" }))
+        if (!binding || binding.container || !isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: kind === "lead" ? "0.1.23" : "0.1.18" }))
           throw new ForbiddenException("当前 CRM 绑定尚未提供提醒数据");
         return binding;
       };
@@ -204,12 +206,15 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
   const leads = new CrmLeadService(leadExecution);
   const leadContactPoints = new CrmLeadContactPointService(createCrmLeadContactPointExecution(leadExecution));
   const leadConversion = new CrmLeadConversionService(leadExecution);
+  const leadTasks = new CrmLeadTaskService(leadExecution);
   const customerHandoff = new CrmCustomerHandoffService(createMysqlCrmCustomerHandoffExecution({
     database: input.database, users: input.users, access, audit: input.audit,
     authorize: (tx, request) => customerAuthority.authorize(tx, { ...request, action: "read", mutation: false, customerHandoff: true })
   }));
   const manualActivities = new CrmManualActivityService(createMysqlCrmManualActivityExecution({ database: input.database, audit: input.audit,
-    authorize: (tx, request) => customerAuthority.authorize(tx, {
+    authorize: (tx, request) => request.scope.objectType === "lead" ? leadAuthority.authorize(tx, {
+      principal: request.principal, action: "read", purpose: request.purpose, activity: { action: request.action }
+    }) : customerAuthority.authorize(tx, {
       principal: request.principal, action: request.action, purpose: request.purpose, mutation: request.action !== "read"
     }, "activity", request.scope.objectType === "opportunity" ? ["crm:opportunity:read"] : []) }));
   const customers = new CrmCustomerService(createMysqlCrmCustomerExecution(input.database, customerAuthority));
@@ -258,8 +263,26 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
   const reminderInbox = createMysqlCrmTaskReminderInbox({ database: input.database,
     workerConfigured: input.reminderWorkerConfigured === true,
     authorize: async (tx, principal) => {
-      const lease = await customerAuthority.authorize(tx, { principal, action: "read", purpose: "business", mutation: false, taskReminderInbox: true });
-      return { ...lease, opportunity: lease.historyCategories?.includes("opportunity") === true };
+      const identity = await principals.lock(tx, principal, principal.tenantId), user = await identity.revalidate();
+      const binding = await access.binding(tx, { tenantId: user.tenantId, coreId: CRM_CORE_ID });
+      const visibleDomains = (current: typeof user) => ({
+        customer: hasEffectivePermission(current.permissions, "crm:customer:read"),
+        lead: Boolean(binding && isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.23" })
+          && hasEffectivePermission(current.permissions, "crm:lead:read"))
+      });
+      const domains = visibleDomains(user);
+      if (!domains.customer && !domains.lead) throw new CrmError("denied", "当前账号没有可读取的 CRM 待办主关联");
+      const customerLease = domains.customer ? await customerAuthority.authorize(tx, {
+        principal, action: "read", purpose: "business", mutation: false, taskReminderInbox: true }) : undefined;
+      const leadLease = domains.lead ? await leadAuthority.authorize(tx, { principal, action: "read", purpose: "business", task: { action: "read" } }) : undefined;
+      return { tenantId: user.tenantId, userId: user.id, ...domains,
+        opportunity: customerLease?.historyCategories?.includes("opportunity") === true,
+        opportunityProjections: customerLease?.opportunityProjections,
+        revalidate: async () => {
+          await customerLease?.revalidate(); await leadLease?.revalidate();
+          if (JSON.stringify(visibleDomains(await identity.revalidate())) !== JSON.stringify(domains))
+            throw new CrmError("denied", "提醒读取范围已变化，请重新读取");
+        } };
     }
   });
   const contactPoints = new CrmContactPointService(createMysqlCrmContactPointExecution(input.database, {
@@ -272,15 +295,30 @@ export function composeCrmPlatformHost<Tx extends PlatformCoreTransaction>(input
       operationId: result.operationId, revision: result.revision, fingerprint, state: result.action
     })
   }));
-  return { service: new CrmSettingsService(execution), customers, leads, leadContactPoints, leadConversion, opportunities, manualActivities, customerTasks, customerHistory,
+  return { service: new CrmSettingsService(execution), customers, leads, leadContactPoints, leadConversion, leadTasks, opportunities, manualActivities, customerTasks, customerHistory,
     reminderGeneration, reminderInbox, customerAccess, customerHandoff, contacts, contactPoints, timeline, collaborationObjects: timelineAuthority.objects,
     async authorizeAttachment(tx, principal, scope, action) {
       if (scope.objectType === "activity") {
+        // 编号只定位候选类型。随后仍锁定原主体、主关联及活动，不以查到记录当作访问授权。
+        const [candidate] = await tx.$queryRaw<Array<{ objectType: string }>>`SELECT object_type AS objectType FROM crm_manual_activities
+          WHERE tenant_id=${principal.tenantId} AND id=${scope.objectId}`;
+        if (candidate?.objectType === "lead") {
+          const lease = await leadAuthority.authorize(tx, { principal, action: "read", purpose: "business",
+            activity: { action: "read" }, attachment: { action } });
+          await lockCrmManualActivityAttachment(tx, { tenantId: lease.tenantId, userId: lease.userId, activityId: scope.objectId,
+            mutation: action === "upload" || action === "detach", opportunityReadable: false, leadReadable: true });
+          return lease;
+        }
         const lease = await customerAuthority.authorize(tx, { principal, action: "read", purpose: "business", mutation: false,
           activityAttachment: true }, "activity", ["crm:attachment:read", `crm:attachment:${action}`]);
         await lockCrmManualActivityAttachment(tx, { tenantId: lease.tenantId, userId: lease.userId, activityId: scope.objectId,
           mutation: action === "upload" || action === "detach", opportunityReadable: lease.historyCategories?.includes("opportunity") === true,
           opportunityProjections: lease.opportunityProjections });
+        return lease;
+      }
+      if (scope.objectType === "lead") {
+        const lease = await leadAuthority.authorize(tx, { principal, action: "read", purpose: "business", attachment: { action } });
+        await lockCrmLeadParent(tx, lease.tenantId, lease.userId, scope.objectId, action === "upload" || action === "detach");
         return lease;
       }
       if (scope.objectType === "opportunity") {

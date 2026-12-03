@@ -26,6 +26,15 @@ export function createCrmLeadAuthority<Tx extends PlatformCoreTransaction>(input
     if (request.conversion && (!["read", "convert"].includes(request.action) || request.contactPoint || request.contactPath)
       || request.action === "convert" && !request.conversion)
       throw new CrmError("denied", "转化用途与当前线索动作不一致");
+    if (request.task && (!["read", "create", "update", "process"].includes(request.task.action) || request.action !== "read"
+      || request.purpose === "original_receipt" && request.task.action !== "read")
+      || request.activity && (!["read", "create", "update"].includes(request.activity.action) || request.action !== "read"
+        || request.purpose === "original_receipt" && request.activity.action !== "read")
+      || request.attachment && (!["read", "upload", "download", "detach"].includes(request.attachment.action) || request.action !== "read"
+        || request.purpose !== "business")
+      || [request.task, request.activity, request.conversion, request.contactPoint, request.contactPath].filter(Boolean).length > 1
+      || request.attachment && (request.task || request.conversion || request.contactPoint || request.contactPath))
+      throw new CrmError("denied", "线索活动、待办或附件用途不一致");
     const lease = await input.principals.lock(tx, request.principal, request.principal.tenantId);
     const explicit = (user: SystemUserRow, action: string) => user.permissions.includes(`crm:lead:${action}`);
     const effective = (user: SystemUserRow, action: string) => hasEffectivePermission(user.permissions, `crm:lead:${action}`);
@@ -35,7 +44,8 @@ export function createCrmLeadAuthority<Tx extends PlatformCoreTransaction>(input
         readPool: explicit(user, "pool-read"), claim: explicit(user, "pool-read") && explicit(user, "claim")
           && effective(user, "update") && effective(user, "follow"), returnPool: explicit(user, "return-pool"),
         contactPointsAvailable: Boolean(binding && isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.21" })
-          && hasEffectivePermission(user.permissions, "crm:lead-contact-point:read")) };
+          && hasEffectivePermission(user.permissions, "crm:lead-contact-point:read")),
+        leadTasksAvailable: Boolean(binding && isCoreVersionSupported(binding.dataVersion, { ...CRM_DATA_READABLE, minInclusive: "0.1.23" })) };
     };
     const permissions = (user: SystemUserRow) => {
       if (!effective(user, "read")) return false;
@@ -43,6 +53,10 @@ export function createCrmLeadAuthority<Tx extends PlatformCoreTransaction>(input
         || !hasEffectivePermission(user.permissions, `crm:lead-contact-point:${request.contactPoint.action}`)
         || request.contactPoint.wideDenial && !user.permissions.includes("crm:lead-contact-point:scope-denial"))) return false;
       if (request.contactPath && !hasEffectivePermission(user.permissions, "crm:lead-contact-point:read")) return false;
+      if (request.task && !["read", request.task.action, ...(request.task.action === "create" ? ["process"] : [])]
+        .every(action => hasEffectivePermission(user.permissions, `crm:task:${action}`))) return false;
+      if (request.activity && !["read", request.activity.action].every(action => hasEffectivePermission(user.permissions, `crm:activity:${action}`))) return false;
+      if (request.attachment && !["read", request.attachment.action].every(action => hasEffectivePermission(user.permissions, `crm:attachment:${action}`))) return false;
       if (["assign", "claim", "pool-read", "return-pool"].includes(request.action) && !explicit(user, request.action)) return false;
       if (!effective(user, request.action) || request.action === "restore" && !explicit(user, "assign")) return false;
       return request.action !== "claim" || flags(user).claim;
@@ -66,7 +80,8 @@ export function createCrmLeadAuthority<Tx extends PlatformCoreTransaction>(input
       }
       const current = await input.access.binding(tx, { coreId: CRM_CORE_ID, tenantId: user.tenantId });
       if (!current || current.container || !isCoreVersionSupported(current.dataVersion,
-        { ...CRM_DATA_READABLE, minInclusive: request.conversion ? "0.1.22" : request.contactPoint || request.contactPath ? "0.1.21" : "0.1.20" })
+        { ...CRM_DATA_READABLE, minInclusive: request.task || request.activity || request.attachment ? "0.1.23"
+          : request.conversion ? "0.1.22" : request.contactPoint || request.contactPath ? "0.1.21" : "0.1.20" })
         || again && (!binding || binding.bindingId !== current.bindingId || binding.revision !== current.revision || binding.dataVersion !== current.dataVersion))
         throw new CrmError("denied", "当前 CRM 绑定尚未提供线索数据或已经变化");
       binding = current;

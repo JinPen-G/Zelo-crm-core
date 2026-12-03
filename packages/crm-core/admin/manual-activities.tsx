@@ -8,7 +8,7 @@ import { Alert, Button, CorePage, Form, Input, QueryState, Select, UnsavedChange
 import { DataTableStatus, FormSection, ListSection, RecordFacts, Table } from "@rental-os/platform-admin/ui";
 import { useAdminSession } from "@rental-os/platform-admin/runtime";
 import { clearSettingsReference, readSettingsReference, retainSettingsReference } from "@rental-os/platform-admin/forms";
-import { CRM_CORE_ID, CrmCustomerSchema, CrmIdSchema, ChangeCrmManualActivitySchema, CreateCrmManualActivitySchema,
+import { CRM_CORE_ID, CrmCustomerSchema, CrmLeadSchema, CrmIdSchema, ChangeCrmManualActivitySchema, CreateCrmManualActivitySchema,
   CrmManualActivityScopeSchema, CrmManualActivityPageSchema, CrmManualActivityHistorySchema,
   CrmManualActivityReceiptSchema, CrmManualActivityReceiptLookupSchema, type CrmManualActivity,
   type CrmManualActivityVersion, type CrmManualActivityScope, type CrmManualActivityReceipt } from "@rental-os/crm-core/contracts";
@@ -46,9 +46,15 @@ export function CrmManualActivitiesPage() {
   return <ManualActivities key={JSON.stringify([host.lifetimeKey, session.tenant.tenantId, session.user.id, customer.data, scope])}
     scope={scope} customerId={customer.data} tenantId={session.tenant.tenantId} userId={session.user.id} />;
 }
+export function CrmLeadActivitiesPage() {
+  const host = useCorePageHost(), session = useAdminSession(), lead = CrmIdSchema.safeParse(host.params?.leadId);
+  if (!lead.success || !session.user?.id || !session.tenant?.tenantId) return <CorePage><p>线索活动入口不可用。</p></CorePage>;
+  return <ManualActivities key={JSON.stringify([host.lifetimeKey, session.tenant.tenantId, session.user.id, "lead", lead.data])}
+    scope={{ objectType: "lead", objectId: lead.data }} tenantId={session.tenant.tenantId} userId={session.user.id} />;
+}
 
 function ManualActivities({ scope, customerId, tenantId, userId }: {
-  scope: CrmManualActivityScope; customerId: string; tenantId: string; userId: string;
+  scope: CrmManualActivityScope; customerId?: string; tenantId: string; userId: string;
 }) {
   const host = useCorePageHost(), { request, queryKey } = useCoreRequest(), client = useQueryClient(), { locale } = useLocale();
   const text = (zh: string, en: string) => locale === "en-US" ? en : zh;
@@ -76,13 +82,19 @@ function ManualActivities({ scope, customerId, tenantId, userId }: {
   const canReadAttachments = host.canAccess(CRM_CORE_ID, [{ resource: "attachment", action: "read" }]);
   const context = useQuery({ queryKey: [...pageKey, "parent"], retry: false, refetchOnWindowFocus: false, meta: { liveRefresh: false },
     queryFn: async ({ signal }) => {
+      if (scope.objectType === "lead") {
+        const lead = CrmLeadSchema.parse(await request(`/leads/${encodeURIComponent(scope.objectId)}`, { signal }));
+        if (lead.id !== scope.objectId || lead.tenantId !== tenantId || lead.ownerId !== userId) throw Error("CRM activity lead unavailable");
+        return { title: lead.name, archived: lead.archived, readOnly: lead.archived || !["new", "following"].includes(lead.state) };
+      }
+      if (!customerId) throw Error("CRM activity customer unavailable");
       const customer = CrmCustomerSchema.parse(await request(`/customers/${encodeURIComponent(customerId)}`, { signal }));
       if (customer.id !== customerId || customer.tenantId !== tenantId || customer.ownerId !== userId) throw Error("CRM activity parent unavailable");
-      if (scope.objectType === "customer") return { title: customer.name, archived: customer.archived };
+      if (scope.objectType === "customer") return { title: customer.name, archived: customer.archived, readOnly: customer.archived };
       const detail = CrmOpportunityDetailSchema.parse(await request(`/customers/${encodeURIComponent(customerId)}/opportunities/records/${encodeURIComponent(scope.objectId)}`, { signal }));
       if (detail.opportunity.id !== scope.objectId || detail.opportunity.customerId !== customerId || detail.opportunity.ownerId !== userId)
         throw Error("CRM activity opportunity mismatch");
-      return { title: detail.opportunity.title, archived: customer.archived };
+      return { title: detail.opportunity.title, archived: customer.archived, readOnly: customer.archived };
     } });
   const query = useQuery({ queryKey: [...pageKey, "list", before, includeRevoked, includeArchived], enabled: context.isSuccess,
     retry: false, refetchOnWindowFocus: false, meta: { liveRefresh: false }, queryFn: async ({ signal }) => {
@@ -122,7 +134,7 @@ function ManualActivities({ scope, customerId, tenantId, userId }: {
   };
   const save = (values: Values) => withLock(async () => {
     const original = readJournal();
-    if (original.blocked || original.pending || !draft || !context.isSuccess || context.data.archived) throw Error("CRM activity cannot be dispatched");
+    if (original.blocked || original.pending || !draft || !context.isSuccess || context.data.readOnly) throw Error("CRM activity cannot be dispatched");
     const reference = { operationId: crypto.randomUUID() };
     const command = draft.action === "create" ? CreateCrmManualActivitySchema.parse({ operationId: reference.operationId,
       kind: values.kind, occurredAt: new Date(values.occurredAt).toISOString(), summary: values.summary,
@@ -140,7 +152,7 @@ function ManualActivities({ scope, customerId, tenantId, userId }: {
     // 收据核对之后才清除引用；刷新失败只影响读取，不再派发活动。
     return confirm(result, reference);
   });
-  const disabled = busy || journal.blocked || Boolean(journal.pending) || context.isError || !context.data;
+  const disabled = busy || journal.blocked || Boolean(journal.pending) || context.isError || context.isFetching || query.isError || !context.data;
   const editor = useCoreForm({ form, onSave: save, permissions: [{ resource: "activity", action: draft?.action === "create" ? "create" : "update" }], disabled });
   useEffect(() => {
     // 保存钩子先核对原表单快照，再清理已经关闭的编辑区，避免把重置误报为未保存输入。
@@ -161,8 +173,9 @@ function ManualActivities({ scope, customerId, tenantId, userId }: {
   };
   const reload = async () => { setJournal(readJournal()); await context.refetch(); await query.refetch(); if (selected) await history.refetch(); };
   const actions: CoreAdminPageAction<Values>[] = [{ id: "back", kind: "navigate", label: text("返回对象", "Back to record"),
-    to: { coreId: CRM_CORE_ID, pageId: scope.objectType === "customer" ? "customer-detail" : "customer-opportunity",
-      params: { customerId, ...(scope.objectType === "opportunity" ? { opportunityId: scope.objectId } : {}) } } },
+    to: { coreId: CRM_CORE_ID, pageId: scope.objectType === "lead" ? "lead-detail" : scope.objectType === "customer" ? "customer-detail" : "customer-opportunity",
+      params: scope.objectType === "lead" ? { leadId: scope.objectId }
+        : { customerId: customerId!, ...(scope.objectType === "opportunity" ? { opportunityId: scope.objectId } : {}) } } },
     { id: "reload", kind: "command", intent: "review", label: text("重新读取", "Reload"), disabled: busy || editor.busy || Boolean(draft), execute: reload }];
   if (journal.pending) actions.push({ id: "reconcile", kind: "command", intent: "review", emphasis: "primary",
     label: text("核对原操作", "Read original operation"), disabled: busy, execute: reconcile });
@@ -173,16 +186,18 @@ function ManualActivities({ scope, customerId, tenantId, userId }: {
       confirmation: editor.dirty ? text("放弃未保存的修改？", "Discard unsaved changes?") : undefined,
       execute: async () => { setDraft(undefined); form.resetFields(); editor.markClean(); } });
   } else if (can("create")) actions.push({ id: "create", kind: "command", intent: "review", emphasis: "primary",
-    label: text("记录活动", "Record activity"), disabled: disabled || context.data?.archived, execute: async () => begin({ action: "create" }) });
+    label: text("记录活动", "Record activity"), disabled: disabled || context.data?.readOnly, execute: async () => begin({ action: "create" }) });
   return <Form form={form} layout="vertical" {...editor.formProps}>
     <UnsavedChangesGuard dirty={editor.dirty || Boolean(journal.pending)} busy={busy || editor.busy} />
-    <CorePage<Values> summary={context.data?.title} actions={actions}>
+    <CorePage<Values> summary={!context.error && !context.isFetching ? context.data?.title : undefined} actions={actions}>
       {journal.blocked && <Alert type="error" title={text("无法保存原操作编号，已暂停提交", "Operation reference storage is unavailable; submission is paused")} />}
       {journal.pending && <Alert type="warning" title={text("活动结果待核对", "Activity result needs confirmation")} description={journal.pending.operationId} />}
       {(failure || Boolean(editor.error)) && <Alert type="warning" title={text("操作未确认，请检查输入、权限或核对原操作", "Check input, access or the original operation")} />}
       {confirmed && <Alert type="success" title={`${actionName(confirmed.action)}${text("已确认", " confirmed")}`} />}
       <QueryState loading={context.isPending} error={context.error} onRetry={reload}>
         {context.data?.archived && <Alert type="info" title={text("客户已归档，仅可读取历史活动", "The customer is archived; activities are read-only")} />}
+        {scope.objectType === "lead" && context.data?.readOnly && !context.data.archived &&
+          <Alert type="info" title={text("线索已无效或转化，仅可读取原活动及附件", "This lead is invalid or converted; its activities and attachments are read-only")} />}
         <Select<"active" | "all"> aria-label={text("活动状态", "Activity status")} value={includeRevoked ? "all" : "active"} disabled={busy || Boolean(draft)}
           options={[{ value: "active", label: text("有效活动", "Active activities") }, { value: "all", label: text("包含撤销活动", "Include revoked activities") }]}
           onChange={value => { setIncludeRevoked(value === "all"); setBefore(undefined); }} />
@@ -199,7 +214,7 @@ function ManualActivities({ scope, customerId, tenantId, userId }: {
               <Button disabled={busy || Boolean(draft)} onClick={() => { setSelected(row.id); setHistoryBefore(undefined); }}>{text("版本历史", "History")}</Button>
               {canReadAttachments && <Button disabled={busy || Boolean(draft) || query.isFetching}
                 onClick={() => setAttachmentOf(row.id)}>{text("附件", "Attachments")}</Button>}
-              {!row.revoked && !context.data?.archived && can("update") && <>
+              {!row.revoked && !context.data?.readOnly && can("update") && <>
                 <Button disabled={disabled || Boolean(draft) || query.isFetching} onClick={() => begin({ action: "correct", activity: row })}>{text("修正摘要", "Correct summary")}</Button>
                 <Button disabled={disabled || Boolean(draft) || query.isFetching} onClick={() => begin({ action: "revoke", activity: row })}>{text("撤销", "Revoke")}</Button>
               </>}
@@ -210,7 +225,7 @@ function ManualActivities({ scope, customerId, tenantId, userId }: {
         </QueryState>
       </QueryState>
       {attachmentActivity && !draft && <CrmActivityAttachments key={attachmentActivity.id} activityId={attachmentActivity.id}
-        tenantId={tenantId} userId={userId} readOnly={Boolean(attachmentActivity.revoked || context.data?.archived)}
+        tenantId={tenantId} userId={userId} readOnly={Boolean(attachmentActivity.revoked || context.data?.readOnly)}
         close={() => setAttachmentOf(undefined)} />}
       {draft && <FormSection title={draft.action === "create" ? text("登记已发生的活动", "Record an activity") : draft.action === "correct" ? text("修正活动摘要", "Correct summary") : text("撤销活动", "Revoke activity")}>
         {draft.action === "create" && <>
@@ -250,5 +265,7 @@ export function crmManualActivityPages(): CoreAdminContribution<ComponentType>["
   return [{ id: "customer-activities", path: "/customers/:customerId/activities", title: { default: "客户活动", translations: { "en-US": "Customer activities" } },
     permissions: readPermissions, component: CrmManualActivitiesPage },
   { id: "opportunity-activities", path: "/customers/:customerId/opportunities/:opportunityId/activities", title: { default: "商机活动", translations: { "en-US": "Opportunity activities" } },
-    permissions: [...readPermissions, { resource: "opportunity", action: "read" }], component: CrmManualActivitiesPage }];
+    permissions: [...readPermissions, { resource: "opportunity", action: "read" }], component: CrmManualActivitiesPage },
+  { id: "lead-activities", path: "/leads/:leadId/activities", title: { default: "线索活动", translations: { "en-US": "Lead activities" } },
+    permissions: [{ resource: "lead", action: "read" }, { resource: "activity", action: "read" }], component: CrmLeadActivitiesPage }];
 }

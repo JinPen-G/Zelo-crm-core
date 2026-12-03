@@ -244,7 +244,13 @@ function LeadDetail() {
     header={<CorePage actions={[
       { id: "back", kind: "navigate", label: text("线索列表", "Leads"), to: page("leads") },
       { id: "contact-points", kind: "navigate", label: text("联系方式与偏好", "Contact details and preferences"),
-        permissions: [{ resource: "lead", action: "read" }, { resource: "lead-contact-point", action: "read" }], to: page("lead-contact-points", id) }
+        permissions: [{ resource: "lead", action: "read" }, { resource: "lead-contact-point", action: "read" }], to: page("lead-contact-points", id) },
+      { id: "activities", kind: "navigate", label: text("活动记录", "Activities"), to: page("lead-activities", id),
+        permissions: [{ resource: "lead", action: "read" }, { resource: "activity", action: "read" }] },
+      { id: "tasks", kind: "navigate", label: text("待办", "Tasks"), to: page("lead-tasks", id),
+        permissions: [{ resource: "lead", action: "read" }, { resource: "task", action: "read" }] },
+      { id: "attachments", kind: "navigate", label: text("附件", "Attachments"), to: page("lead-attachments", id),
+        permissions: [{ resource: "lead", action: "read" }, { resource: "attachment", action: "read" }] }
     ]}>{null}</CorePage>}>
     <UnsavedChangesGuard dirty={Boolean(operation.journal.pending)} busy={operation.busy} /><LeadOperationNotice operation={operation} />
     {operation.confirmed && <ActionButton label={text("重新读取当前线索", "Read current lead")} onAction={async () => { setMode(undefined); operation.resetConfirmed(); const result = await query.refetch(); if (result.error) throw result.error; }} />}

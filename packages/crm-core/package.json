@@ -1,6 +1,6 @@
 {
   "name": "@rental-os/crm-core",
-  "version": "0.1.25",
+  "version": "0.1.26",
   "private": true,
   "license": "MIT",
   "description": "独立CRM客户、原服务记录与受权跟进",

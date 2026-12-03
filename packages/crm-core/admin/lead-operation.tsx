@@ -26,7 +26,7 @@ function rejected(error: unknown) {
 }
 type Receipt = { operationId: string; leadId: string; revision: number; action: string };
 function useLeadJournal<R extends Receipt>(input: { resource: string; scope: string; leadId?: string; defaultTarget?: string;
-  receipt: z.ZodType<R>; lookup: z.ZodType<{ status: "recorded"; receipt: R } | { status: "unavailable" }, z.ZodTypeDef, unknown>;
+  receipt: z.ZodType<R, z.ZodTypeDef, unknown>; lookup: z.ZodType<{ status: "recorded"; receipt: R } | { status: "unavailable" }, z.ZodTypeDef, unknown>;
   originalPath(operationId: string): string; target(receipt: R): string; recoveryAction?: R["action"] }) {
   const { request, queryKey } = useCoreRequest(), session = useAdminSession(), host = useCorePageHost(), client = useQueryClient();
   const inputSchema = input.receipt;

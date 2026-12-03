@@ -36,7 +36,8 @@ function ReminderList() {
       setSaving(false);
     }
   };
-  const to = (row: CrmTaskReminder): CorePageLocation => row.kind === "customer"
+  const to = (row: CrmTaskReminder): CorePageLocation => row.kind === "lead"
+    ? { coreId: CRM_CORE_ID, pageId: "lead-tasks", params: { leadId: row.parentId } } : row.kind === "customer"
     ? { coreId: CRM_CORE_ID, pageId: "customer-tasks", params: { customerId: row.customerId } }
     : { coreId: CRM_CORE_ID, pageId: "customer-opportunity", params: { customerId: row.customerId, opportunityId: row.parentId } };
   const disabled = query.isFetching || saving;
@@ -50,7 +51,7 @@ function ReminderList() {
         <ListSection title={text("站内提醒", "Reminders")}>
           <Table<CrmTaskReminder> rowKey="id" dataSource={query.data.rows} pagination={false} columns={[
             { title: text("待办", "Task"), render: (_, row) => <DataTableText primary={row.title}
-              secondary={row.kind === "customer" ? text("客户待办", "Customer task") : text("商机待办", "Opportunity task")} /> },
+              secondary={row.kind === "lead" ? text("线索待办", "Lead task") : row.kind === "customer" ? text("客户待办", "Customer task") : text("商机待办", "Opportunity task")} /> },
             { title: text("提醒时间", "Reminded at"), render: (_, row) => new Date(row.generatedAt).toLocaleString(locale) },
             { title: text("状态", "Status"), render: (_, row) => <DataTableText
               primary={row.state === "processed" ? text("已处理", "Resolved") : text("待处理", "Pending")}
@@ -75,5 +76,7 @@ function CrmTaskRemindersPage() {
 
 export function crmTaskReminderPages(): CoreAdminContribution<ComponentType>["pages"] {
   return [{ id: "task-reminders", path: "/task-reminders", menu: { order: 40 },
-    title: { default: "待办提醒", translations: { "en-US": "Task reminders" } }, permissions, component: CrmTaskRemindersPage }];
+    title: { default: "待办提醒", translations: { "en-US": "Task reminders" } }, permissions, component: CrmTaskRemindersPage },
+  { id: "lead-task-reminders", path: "/leads/task-reminders", title: { default: "线索待办提醒", translations: { "en-US": "Lead task reminders" } },
+    permissions: [{ resource: "lead", action: "read" }, { resource: "task", action: "read" }], component: CrmTaskRemindersPage }];
 }
