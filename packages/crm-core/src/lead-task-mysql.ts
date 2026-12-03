@@ -13,11 +13,11 @@ const json = (value: unknown) => typeof value === "string" ? JSON.parse(value) :
 export class MysqlCrmLeadTasks implements CrmLeadTaskUnit {
   constructor(private readonly tx: CoreHostSqlTransaction, private readonly tenantId: string, private readonly leadId: string,
     private readonly userId: string, private readonly parent: () => Promise<CrmLead>,
-    private readonly audit: (original: CrmOriginalLeadTask) => Promise<void>) {}
+    private readonly audit: (original: CrmOriginalLeadTask) => Promise<void>, private readonly receiverId?: string) {}
   lead() { return this.parent(); }
-  private checked(input: unknown) {
+  private checked(input: unknown, pendingAssigneeId = this.userId) {
     const task = CrmLeadTaskSchema.parse(json(input));
-    if (task.leadId !== this.leadId || task.state === "pending" && task.assigneeId !== this.userId)
+    if (task.leadId !== this.leadId || task.state === "pending" && task.assigneeId !== pendingAssigneeId)
       throw new CrmError("denied", "待办不属于当前线索及处理人");
     if ((task.state === "pending") === Boolean(task.resolution) || (task.state === "transferred") !== Boolean(task.conversion?.destination)
       || task.state === "transferred" && task.conversion?.action !== "transferred" || task.scheduleRevision > task.revision)
@@ -80,10 +80,25 @@ export class MysqlCrmLeadTasks implements CrmLeadTaskUnit {
     if (count !== 1) throw new CrmError("revision_conflict", "线索待办在提交前变化");
   }
   async append(input: CrmLeadTaskVersion) {
-    const version = CrmLeadTaskVersionSchema.parse(input), task = this.checked(version.task);
+    const version = CrmLeadTaskVersionSchema.parse(input);
+    if (version.action === "reassigned" && (!this.receiverId || version.task.assigneeId !== this.receiverId || !version.leadOperationId))
+      throw new CrmError("denied", "转派版本缺少当前接收资格或原线索操作");
+    const task = this.checked(version.task, version.action === "reassigned" ? this.receiverId : this.userId);
     const count = await this.tx.$executeRaw`INSERT INTO crm_lead_task_versions (tenant_id,task_id,revision,value)
       VALUES (${this.tenantId},${task.id},${task.revision},${JSON.stringify(version)})`;
     if (count !== 1) throw new CrmError("state_conflict", "线索待办原版本未保存");
+  }
+  async reassign(id: string, expectedRevision: number, receiverId: string, at: string) {
+    if (!this.receiverId || receiverId !== this.receiverId || receiverId === this.userId)
+      throw new CrmError("denied", "待办接收人尚未在当前线索交接中核定");
+    const current = await this.read(id);
+    if (!current || current.state !== "pending" || current.revision !== expectedRevision || current.revision >= Number.MAX_SAFE_INTEGER || current.conversion)
+      throw new CrmError("revision_conflict", "待办已变化或不能普通转派");
+    const task = CrmLeadTaskSchema.parse({ ...current, assigneeId: receiverId, revision: current.revision + 1, updatedAt: at });
+    const count = await this.tx.$executeRaw`UPDATE crm_lead_tasks SET assignee_id=${receiverId},revision=${task.revision},value=${JSON.stringify(task)}
+      WHERE tenant_id=${this.tenantId} AND lead_id=${this.leadId} AND id=${id} AND assignee_id=${this.userId} AND state='pending' AND revision=${expectedRevision}`;
+    if (count !== 1) throw new CrmError("revision_conflict", "待办转派前归属或修订已变化");
+    return task;
   }
   async original(operationId: string) {
     const [row] = await this.tx.$queryRaw<Array<{ taskId: string; actorId: string; fingerprint: string; result: unknown }>>`
@@ -103,8 +118,8 @@ export class MysqlCrmLeadTasks implements CrmLeadTaskUnit {
   }
 }
 export function createMysqlCrmLeadTaskUnit<Tx extends PlatformCoreTransaction>(tx: Tx, access: { tenantId: string; userId: string },
-  leadId: string, parent: () => Promise<CrmLead>, audit: PlatformCoreBusinessAudit<Tx>) {
+  leadId: string, parent: () => Promise<CrmLead>, audit: PlatformCoreBusinessAudit<Tx>, receiverId?: string) {
   return new MysqlCrmLeadTasks(tx, access.tenantId, leadId, access.userId, parent, ({ actorId, fingerprint, receipt }) =>
     audit.recordCoreBusinessReceipt(tx, { tenantId: access.tenantId, userId: actorId, coreId: CRM_CORE_ID, targetType: "crm-lead-task",
-      targetId: receipt.taskId, operationId: receipt.operationId, revision: receipt.revision, fingerprint, state: receipt.action }));
+      targetId: receipt.taskId, operationId: receipt.operationId, revision: receipt.revision, fingerprint, state: receipt.action }), receiverId);
 }

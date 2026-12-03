@@ -20,6 +20,7 @@ export interface CrmLeadTaskUnit {
   history(id: string, before: number | undefined, limit: number): Promise<CrmLeadTaskVersion[]>;
   insert(value: CrmLeadTask): Promise<void>;
   update(value: CrmLeadTask, expectedRevision: number): Promise<void>;
+  reassign?(id: string, expectedRevision: number, receiverId: string, at: string): Promise<CrmLeadTask>;
   append(value: CrmLeadTaskVersion): Promise<void>;
   original(operationId: string): Promise<CrmOriginalLeadTask | undefined>;
   save(value: CrmOriginalLeadTask): Promise<void>;

@@ -15,6 +15,10 @@ export const CrmLeadTaskSchema = CrmCustomerTaskSchema.omit({ customerId: true }
     destination: CrmLeadTaskDestinationSchema.optional() }).strict().optional()
 }).strict();
 export type CrmLeadTask = z.infer<typeof CrmLeadTaskSchema>;
+export const CrmLeadTaskDispositionSchema = z.object({ taskId: CrmIdSchema, expectedRevision: CrmRevisionSchema,
+  action: z.enum(["retain", "transfer", "complete", "cancel"]), reason: z.string().trim().min(1).max(240) }).strict();
+export type CrmLeadTaskDisposition = z.infer<typeof CrmLeadTaskDispositionSchema>;
+export const CrmLeadTaskDispositionPlanSchema = z.array(CrmLeadTaskDispositionSchema).max(CRM_MAX_PENDING_LEAD_TASKS);
 // 截止时间、提醒时间和普通处置输入沿用已有待办合同，不另造时间或完成事实。
 export const CreateCrmLeadTaskSchema = CreateCrmCustomerTaskSchema;
 export const ChangeCrmLeadTaskSchema = ChangeCrmCustomerTaskSchema;
@@ -25,10 +29,10 @@ export const CrmLeadTaskQuerySchema = CrmCustomerTaskQuerySchema.extend({
 });
 export type CrmLeadTaskQuery = z.infer<typeof CrmLeadTaskQuerySchema>;
 export const CrmLeadTaskHistoryQuerySchema = CrmCustomerTaskHistoryQuerySchema;
-const action = z.enum(["created", "rescheduled", "completed", "cancelled", "retained", "transferred"]);
+const action = z.enum(["created", "rescheduled", "completed", "cancelled", "retained", "transferred", "reassigned"]);
 export const CrmLeadTaskVersionSchema = z.object({ task: CrmLeadTaskSchema, action,
   actorId: CrmCustomerTaskSchema.shape.createdBy, at: instant,
-  reason: z.string().trim().min(1).max(240).optional() }).strict();
+  reason: z.string().trim().min(1).max(240).optional(), leadOperationId: CrmIdSchema.optional() }).strict();
 export type CrmLeadTaskVersion = z.infer<typeof CrmLeadTaskVersionSchema>;
 export const CrmLeadTaskReceiptSchema = z.object({ operationId: CrmIdSchema, leadId: CrmIdSchema,
   taskId: CrmIdSchema, revision: CrmRevisionSchema, action }).strict();

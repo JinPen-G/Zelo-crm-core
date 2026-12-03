@@ -13,13 +13,15 @@ export type CrmLeadRequest = { principal: CorePrincipal; action: CrmLeadOperatio
   contactPoint?: { action: "read" | "create" | "update"; wideDenial: boolean };
   contactPath?: { pointId: string; channel: CrmContactPreference["channel"] }; conversion?: true;
   task?: { action: CrmLeadTaskAction }; activity?: { action: "read" | "create" | "update" };
+  taskDisposition?: true;
   attachment?: { action: "read" | "upload" | "download" | "detach" } };
 export type CrmLeadAccess = { tenantId: string; userId: string; readTenant: boolean; assignTenant: boolean;
-  assign: boolean; readPool: boolean; claim: boolean; returnPool: boolean; contactPointsAvailable?: boolean; leadTasksAvailable?: boolean };
+  assign: boolean; readPool: boolean; claim: boolean; returnPool: boolean; contactPointsAvailable?: boolean; leadTasksAvailable?: boolean;
+  leadTaskDispositionAvailable?: boolean };
 export type CrmOriginalLead = { actorId: string; fingerprint: string; receipt: CrmLeadReceipt };
 export interface CrmLeadUnit {
   conversion?: CrmLeadConversionParticipant;
-  tasks?(leadId: string): CrmLeadTaskUnit;
+  tasks?(leadId: string, receiverId?: string): CrmLeadTaskUnit;
   hasPendingTasks?(leadId: string): Promise<boolean>;
   contactPoints?(leadId: string): CrmLeadContactPointUnit;
   qualifyContactPath?(leadId: string, pointId: string, channel: CrmContactPreference["channel"]): Promise<{ pointRevision: number } | undefined>;
@@ -32,7 +34,7 @@ export interface CrmLeadUnit {
   update(value: CrmLead, previous: CrmLead): Promise<void>;
   append(version: CrmLeadVersion): Promise<void>;
   history(id: string, before: number | undefined, limit: number): Promise<CrmLeadVersion[]>;
-  member(id: string): Promise<void>;
+  member(id: string, receiveTasks?: boolean): Promise<void>;
   candidates(query: z.infer<typeof CrmCustomerAccessCandidateQuerySchema>): Promise<z.infer<typeof CrmCustomerAccessCandidatesSchema>>;
   original(operationId: string): Promise<CrmOriginalLead | undefined>;
   save(original: CrmOriginalLead): Promise<void>;

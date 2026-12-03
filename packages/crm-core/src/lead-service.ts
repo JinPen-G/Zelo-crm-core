@@ -9,14 +9,16 @@ import { AssignCrmLeadSchema, ClaimCrmLeadSchema, CreateCrmLeadSchema, CrmLeadHi
   FollowCrmLeadSchema, InvalidateCrmLeadSchema, RestoreCrmLeadSchema, ReturnCrmLeadToPoolSchema, UpdateCrmLeadSchema,
   type CrmLead, type CrmLeadReceipt, type CrmLeadVersion } from "./lead-contracts";
 import type { CrmLeadAccess, CrmLeadExecution, CrmLeadOperation, CrmLeadRequest, CrmLeadUnit } from "./lead-ports";
+import { CRM_MAX_PENDING_LEAD_TASKS, CrmLeadTaskQuerySchema, type CrmLeadTask, type CrmLeadTaskDisposition } from "./lead-task-contracts";
+import { recordCrmLeadTask } from "./lead-task-service";
 
 export class CrmLeadService {
   constructor(private readonly execution: CrmLeadExecution, private readonly clock: () => Date = () => new Date(),
     private readonly id: () => string = randomUUID) {}
   private run<T>(principal: CorePrincipal, action: CrmLeadOperation, work: (unit: CrmLeadUnit, access: CrmLeadAccess) => Promise<T>,
-    purpose: "business" | "original_receipt" = "business", contactPath?: CrmLeadRequest["contactPath"]) {
+    purpose: "business" | "original_receipt" = "business", contactPath?: CrmLeadRequest["contactPath"], taskDisposition = false) {
     if (principal.audience !== "operator") throw new CrmError("denied", "线索需要租户后台身份");
-    return this.execution.run({ principal, action, purpose, ...(contactPath ? { contactPath } : {}) }, (unit, access) => {
+    return this.execution.run({ principal, action, purpose, ...(contactPath ? { contactPath } : {}), ...(taskDisposition ? { taskDisposition: true } : {}) }, (unit, access) => {
       if (access.tenantId !== principal.tenantId || access.userId !== principal.subjectId)
         throw new CrmError("denied", "线索操作与当前主体不一致");
       return work(unit, access);
@@ -26,7 +28,7 @@ export class CrmLeadService {
     return this.run(principal, "read", async (unit, access) => CrmLeadOptionsSchema.parse({ ...await unit.options(),
       readTenant: access.readTenant, assign: access.assign, assignTenant: access.assignTenant,
       readPool: access.readPool, claim: access.claim, returnPool: access.returnPool, contactPointsAvailable: access.contactPointsAvailable ?? false,
-      leadTasksAvailable: access.leadTasksAvailable ?? false }));
+      leadTasksAvailable: access.leadTasksAvailable ?? false, leadTaskDispositionAvailable: access.leadTaskDispositionAvailable ?? false }));
   }
   list(principal: CorePrincipal, input: unknown) {
     const query = CrmLeadQuerySchema.parse(input);
@@ -66,9 +68,10 @@ export class CrmLeadService {
     return original.receipt;
   }
   private async save(unit: CrmLeadUnit, principal: CorePrincipal, lead: CrmLead, operationId: string,
-    fingerprint: string, action: CrmLeadReceipt["action"], reason?: string) {
+    fingerprint: string, action: CrmLeadReceipt["action"], reason?: string, taskPlan?: CrmLeadTaskDisposition[]) {
     const receipt = CrmLeadReceiptSchema.parse({ operationId, leadId: lead.id, revision: lead.revision, action });
-    await unit.append({ lead, action, actorId: principal.subjectId, at: lead.updatedAt, ...(reason ? { reason } : {}) });
+    await unit.append({ lead, action, actorId: principal.subjectId, at: lead.updatedAt, ...(reason ? { reason } : {}),
+      ...(taskPlan?.length ? { taskPlan } : {}) });
     await unit.save({ actorId: principal.subjectId, fingerprint, receipt }); return receipt;
   }
   private instant(value: string) {
@@ -88,7 +91,7 @@ export class CrmLeadService {
       await unit.insert(lead); return this.save(unit, principal, lead, operationId, fingerprint, "created");
     });
   }
-  private change<C extends { operationId: string; expectedRevision: number }>(principal: CorePrincipal, id: string,
+  private change<C extends { operationId: string; expectedRevision: number; taskPlan?: CrmLeadTaskDisposition[] }>(principal: CorePrincipal, id: string,
     operation: CrmLeadOperation, action: CrmLeadReceipt["action"], command: C,
     resolve: (unit: CrmLeadUnit, access: CrmLeadAccess, current: CrmLead, now: string) => Promise<{ lead: CrmLead; reason?: string }>,
     contactPath?: CrmLeadRequest["contactPath"]) {
@@ -99,12 +102,52 @@ export class CrmLeadService {
       if (current.archived || current.state === "converted") throw new CrmError("state_conflict", "归档或已转化线索不接受普通销售操作");
       if (current.revision !== command.expectedRevision || current.revision >= Number.MAX_SAFE_INTEGER)
         throw new CrmError("revision_conflict", "线索资料或归属已变化，请重新读取");
-      if (["invalidate", "assign", "return-pool", "restore"].includes(operation) && await unit.hasPendingTasks?.(current.id))
-        throw new CrmError("state_conflict", "请先明确处置线索的未完待办，再变更状态或负责人");
       const now = this.clock().toISOString(), result = await resolve(unit, access, current, now);
+      if (["invalidate", "assign", "return-pool", "restore"].includes(operation))
+        await this.applyTaskPlan(unit, principal, current, result.lead, command.operationId, command.taskPlan ?? [], now);
       const lead = CrmLeadSchema.parse({ ...result.lead, revision: current.revision + 1, updatedBy: access.userId, updatedAt: now });
-      await unit.update(lead, current); return this.save(unit, principal, lead, command.operationId, fingerprint, action, result.reason);
-    }, "business", contactPath);
+      await unit.update(lead, current); return this.save(unit, principal, lead, command.operationId, fingerprint, action, result.reason, command.taskPlan);
+    }, "business", contactPath, Boolean(command.taskPlan?.length));
+  }
+  private async applyTaskPlan(unit: CrmLeadUnit, principal: CorePrincipal, current: CrmLead, next: CrmLead,
+    operationId: string, plan: CrmLeadTaskDisposition[], now: string) {
+    if (!await unit.hasPendingTasks?.(current.id)) {
+      if (plan.length) throw new CrmError("revision_conflict", "所选线索待办已处置，请重新读取");
+      return;
+    }
+    if (!plan.length) throw new CrmError("state_conflict", "请为全部未完待办明确选择保留、转派、完成或取消");
+    if (current.ownerId !== principal.subjectId || !unit.tasks)
+      throw new CrmError("not_found", "当前待办方案须由原线索负责人按本人范围处理");
+    const receiver = plan.some(entry => entry.action === "transfer") ? next.ownerId : undefined;
+    if (receiver === null) throw new CrmError("state_conflict", "未分配线索不能接收未完待办");
+    const tasks = unit.tasks(current.id, receiver), count = await tasks.pendingCount();
+    const rows = await tasks.list(CrmLeadTaskQuerySchema.parse({ state: "pending" }), CRM_MAX_PENDING_LEAD_TASKS + 1);
+    if (count > CRM_MAX_PENDING_LEAD_TASKS || rows.length !== count || plan.length !== count || new Set(plan.map(entry => entry.taskId)).size !== count)
+      throw new CrmError("revision_conflict", "待办集合已变化，请完整重核方案");
+    for (const entry of plan) {
+      const original = rows.find(row => row.id === entry.taskId);
+      if (!original || original.revision !== entry.expectedRevision || original.revision >= Number.MAX_SAFE_INTEGER)
+        throw new CrmError("revision_conflict", "待办或当前修订已变化");
+      let task: CrmLeadTask;
+      if (entry.action === "transfer") {
+        if (!next.ownerId || next.ownerId === current.ownerId || !tasks.reassign)
+          throw new CrmError("state_conflict", "转派待办须选择不同且已获权的新负责人");
+        task = await tasks.reassign(original.id, original.revision, next.ownerId, now);
+      } else {
+        if (entry.action === "retain" && (!next.ownerId || next.ownerId !== current.ownerId))
+          throw new CrmError("state_conflict", "保留待办必须仍由当前负责人合法处理");
+        task = { ...original, revision: original.revision + 1, updatedAt: now,
+          ...(entry.action === "retain" ? {} : { state: entry.action === "complete" ? "completed" : "cancelled",
+            resolution: { by: principal.subjectId, at: now, note: entry.reason } }) };
+        await tasks.update(task, original.revision);
+      }
+      const digest = requestFingerprint([principal.tenantId, principal.subjectId, operationId, "lead-task-plan", original.id]);
+      const childId = `${digest.slice(0, 8)}-${digest.slice(8, 12)}-${digest.slice(12, 16)}-${digest.slice(16, 20)}-${digest.slice(20, 32)}`;
+      await recordCrmLeadTask(tasks, principal, childId, requestFingerprint([operationId, current.id, next.ownerId, entry, original]), {
+        task, action: entry.action === "transfer" ? "reassigned" : entry.action === "retain" ? "retained"
+          : entry.action === "complete" ? "completed" : "cancelled",
+        actorId: principal.subjectId, at: now, reason: entry.reason, leadOperationId: operationId });
+    }
   }
   update(principal: CorePrincipal, id: string, input: unknown) {
     const command = UpdateCrmLeadSchema.parse(input);
@@ -145,7 +188,8 @@ export class CrmLeadService {
     const command = AssignCrmLeadSchema.parse(input);
     return this.change(principal, id, "assign", "assigned", command, async (unit, _access, current) => {
       if (current.state === "invalid" || command.ownerId === current.ownerId) throw new CrmError("state_conflict", "请恢复无效线索或选择不同接收人");
-      await unit.member(command.ownerId); return { lead: { ...current, ownerId: command.ownerId }, reason: command.reason };
+      await unit.member(command.ownerId, command.taskPlan.some(entry => entry.action === "transfer"));
+      return { lead: { ...current, ownerId: command.ownerId }, reason: command.reason };
     });
   }
   returnPool(principal: CorePrincipal, id: string, input: unknown) {
@@ -160,7 +204,7 @@ export class CrmLeadService {
     return this.change(principal, id, "restore", "restored", command, async (unit, access, current) => {
       if (current.state !== "invalid") throw new CrmError("state_conflict", "仅无效线索可沿原编号恢复");
       if (command.ownerId === null && !access.returnPool) throw new CrmError("denied", "恢复到公海需要独立退回公海权限");
-      if (command.ownerId) await unit.member(command.ownerId);
+      if (command.ownerId) await unit.member(command.ownerId, command.taskPlan.some(entry => entry.action === "transfer"));
       return { lead: { ...current, state: "new", invalidReason: null, ownerId: command.ownerId }, reason: command.reason };
     });
   }
